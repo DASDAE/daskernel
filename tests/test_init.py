@@ -12,10 +12,10 @@ class TestImport:
     """Importing daskernel costs no array library."""
 
     def test_no_array_library(self):
-        """Importing daskernel, or its compiling helper, imports no JAX."""
+        """Importing daskernel, or its compiling helper, imports no JAX or torch."""
         code = (
             "import sys, daskernel, daskernel._compile; "
-            "assert 'jax' not in sys.modules, 'jax was imported'"
+            "assert not {'jax', 'torch'} & set(sys.modules), sys.modules.keys()"
         )
         result = subprocess.run([sys.executable, "-c", code], capture_output=True)
         assert result.returncode == 0, result.stderr

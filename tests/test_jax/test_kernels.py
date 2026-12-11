@@ -1,39 +1,22 @@
-"""
-Conformance of the JAX kernels with DASCore's NumPy kernels.
-
-DASCore's own calls are run: those `scripts/differential_check.py` compares
-across versions, and the dtype sweep of `tests/test_core/test_processor.py`.
-Each run of an operation daskernel has a kernel for is run again on the jax
-backend, eagerly and as a pipeline, and compared with NumPy's. The calls are
-read from the checkout DASCore is installed from, editable.
-"""
+"""Conformance of the JAX kernels with DASCore's NumPy kernels; see `harness`."""
 
 from __future__ import annotations
 
-import ast
 import functools
-import inspect
-import runpy
-import warnings
-from contextlib import contextmanager, suppress
-from pathlib import Path
 
 import dascore as dc
 import numpy as np
 import pytest
-from dascore.exceptions import ParameterError
 
-import daskernel.jax
-
-# The checkout DASCore is installed from, editable, whose calls are run.
-_SOURCE = Path(dc.__file__).parents[1]
-_HAS_SOURCE = (_SOURCE / "scripts").is_dir()
-_NEEDS_SOURCE = pytest.mark.skipif(
-    not _HAS_SOURCE,
-    reason="DASCore is not installed from a checkout, whose calls are run on jax.",
+from tests.harness import (
+    NEEDS_SOURCE,
+    assert_pipeline,
+    check_plan_keys,
+    check_run,
+    harvest,
+    runs,
 )
-# What the sweep's tables are read from, without running the rest of it.
-_SWEEP_NAMES = {"_DTYPES", "_MORE_CALLS", "_as_dtype"}
+
 # The operations daskernel.jax has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper"}
 _TAGS |= {"pass_filter", "dft", "idft"}
@@ -43,20 +26,7 @@ _TAGS |= {"velocity_to_strain_rate", "velocity_to_strain_rate_edgeless"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
-# By the precision of the result, relative to the largest value; dB
-# spectra of single precision data lose most, far below their peak.
-_TOLERANCE = {16: 4e-3, 32: 1e-4, 64: 1e-10}
-
-
-def _processor(tag: str):
-    """Return the class of a patch method's operation."""
-    return getattr(dc.Patch, tag).__processor__
-
-
-def _ours(kind) -> bool:
-    """Whether daskernel.jax has the kernel of a class of operation."""
-    kernel = kind.kernel_for("jax", daskernel.jax.JaxBackend.name)
-    return getattr(kernel, "__module__", "").startswith("daskernel.jax")
+_assert_pipeline = functools.partial(assert_pipeline, backend="jax")
 
 
 def _holds(dtype) -> bool:
@@ -65,211 +35,30 @@ def _holds(dtype) -> bool:
     return dtype.kind in "biu" or (dtype.kind in "fc" and np.finfo(dtype).bits <= 64)
 
 
-def _definitions(path: Path, names: set[str]) -> dict:
-    """Return the module-level names of a file, run without the rest of it."""
-    tree = ast.parse(path.read_text("utf-8"))
-    nodes = []
-    for node in tree.body:
-        named = getattr(node, "name", None) or getattr(node, "targets", [None])[0]
-        if getattr(named, "id", named) in names:
-            nodes.append(node)
-    namespace = {"np": np, "dc": dc}
-    exec(compile(ast.Module(nodes, []), str(path), "exec"), namespace)
-    return namespace
-
-
-@functools.cache
-def _tables() -> tuple[dict, dict]:
-    """Return DASCore's differential check script, and the sweep's tables."""
-    check = runpy.run_path(str(_SOURCE / "scripts" / "differential_check.py"))
-    path = _SOURCE / "tests" / "test_core" / "test_processor.py"
-    return check, _definitions(path, _SWEEP_NAMES)
-
-
-@functools.cache
-def _calls() -> dict:
-    """Return DASCore's calls, by name, as functions of nothing."""
-    check, sweep = _tables()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        calls = {f"calls/{k}": v for k, v in check["get_calls"]().items()}
-    calls |= check["get_matrix_calls"]()
-    # The dtype sweep: every call on every dtype, as DASCore's test runs it.
-    square = check["make_arrays"]()["float64"]
-    longer = dc.get_example_patch(shape=(10, 200))
-    for dtype in sweep["_DTYPES"]:
-        matrix = check["_matrix_patch"](sweep["_as_dtype"](square, dtype))
-        data = sweep["_as_dtype"](np.asarray(longer.data), dtype)
-        other = longer.new(data=data)
-        for name, call in check["MATRIX_CALLS"].items():
-            calls[f"sweep/{dtype}/{name}"] = functools.partial(call, matrix)
-        for number, call in enumerate(sweep["_MORE_CALLS"]):
-            calls[f"sweep/{dtype}/more_{number}"] = functools.partial(call, other)
-    return calls
-
-
-@contextmanager
-def _recording():
-    """
-    Note each run, on NumPy data, of an operation daskernel has a kernel for:
-    the operation, its patch, and what it gave or raised.
-
-    Observed, not steered, as DASCore's dtype sweep observes its runs.
-    """
-    found = []
-    run = dc.PatchProcessor.run
-
-    def noted(processor, patch) -> bool:
-        numpy = isinstance(patch, dc.Patch) and isinstance(patch.data, np.ndarray)
-        return numpy and _ours(type(processor))
-
-    def recorded(self, patch):
-        try:
-            out = run(self, patch)
-        except Exception as error:
-            if noted(self, patch):
-                found.append((self, patch, error))
-            raise
-        if noted(self, patch) and isinstance(out, dc.Patch):
-            found.append((self, patch, out))
-        return out
-
-    with pytest.MonkeyPatch.context() as context, warnings.catch_warnings():
-        context.setattr(dc.PatchProcessor, "run", recorded)
-        warnings.simplefilter("ignore")
-        yield found
-
-
-def _runs(name: str) -> list:
-    """Return the noted runs of one of DASCore's calls."""
-    with _recording() as found, suppress(Exception):
-        _calls()[name]()
-    # A window takes its operation by capturing it, which runs nothing and
-    # hands the patch back, as an operation which changes nothing does too.
-    return [x for x in found if x[2] is not x[1] or x[0](x[1]) is x[1]]
-
-
-@functools.cache
-def _harvest() -> dict[str, set[str]]:
-    """Return the calls which run an operation daskernel has, and which ones."""
-    if not _HAS_SOURCE:
-        return {}
-    runs = {name: {type(x).name for x, *_ in _runs(name)} for name in _calls()}
-    return {name: tags for name, tags in runs.items() if tags}
-
-
-def _largest(*patches) -> float:
-    """Return the largest finite magnitude the patches hold, or one if none."""
-    values = [np.abs(np.asarray(x.data, np.complex128)).ravel() for x in patches]
-    values = np.concatenate(values)
-    return float(values[np.isfinite(values)].max(initial=0)) or 1.0
-
-
-def _assert_same(actual, expected, given):
-    """
-    Assert two patches hold the same dims, dtype, and values to precision.
-
-    The precision is relative to the largest value of the result or of the
-    patch it was computed from, since one is near zero where the other is
-    not, as after a detrend. Where NumPy's values are infinite or NaN, so
-    must the others be, though not alike: which an FFT makes of an infinity
-    depends on its algorithm.
-    """
-    assert actual.dims == expected.dims
-    got, want = np.asarray(actual.data), np.asarray(expected.data)
-    assert got.shape == want.shape
-    assert got.dtype.newbyteorder("=") == want.dtype.newbyteorder("=")
-    if want.dtype.kind not in "fc":
-        np.testing.assert_array_equal(got, want)
-        return
-    finite = np.isfinite(want)
-    np.testing.assert_array_equal(np.isfinite(got), finite)
-    got, want = got[finite], want[finite]
-    bits = np.finfo(want.dtype).bits
-    # NumPy's FFTs take half precision data in single, whatever the result.
-    if given.dtype.char == "e":
-        bits = min(bits, 32)
-    tolerance = _TOLERANCE[bits]
-    scale = _largest(expected, given)
-    np.testing.assert_allclose(got, want, rtol=tolerance, atol=tolerance * scale)
-
-
-def _numpy_run(processor, patch):
-    """Return what an operation gives, or raises, on NumPy data."""
-    try:
-        return processor(patch)
-    except Exception as error:
-        return error
-
-
-def _check_run(processor, patch, expected):
-    """Assert a run on jax gives what it gave on NumPy, eagerly and piped."""
-    if not _holds(patch.dtype):
-        with pytest.raises(ParameterError):
-            patch.set_backend("jax")
-        return
-    on_jax = patch.set_backend("jax")
-    if not patch.dtype.isnative:
-        # On jax they are held in native order, as the same values; compared
-        # with NumPy's run on those, since scipy's FFT refuses big-endian halves.
-        native = np.asarray(patch.data).astype(patch.dtype.newbyteorder("="))
-        expected = _numpy_run(processor, patch.new(data=native))
-    if isinstance(expected, Exception):
-        with pytest.raises(type(expected)):
-            processor(on_jax)
-        return
-    eager = processor(on_jax)
-    _assert_same(eager, expected, patch)
-    # As the metadata of the patch on jax state it.
-    pipe = dc.Pipeline(processor)
-    assert eager.dtype == pipe(on_jax.drop_data()).dtype
-    _assert_same(pipe(on_jax), eager, patch)
-    # findiff's orders run on NumPy, uncompiled.
-    if getattr(processor, "order", 2) == 2:
-        _assert_compiled(pipe, on_jax)
-
-
-def _assert_compiled(pipe: dc.Pipeline, patch: dc.Patch):
-    """Assert a pipeline of one run was compiled and kept: run again, it is reused."""
-    hits = patch.backend.cache_info().hits
-    pipe(patch)
-    assert patch.backend.cache_info().hits == hits + 1
-
-
-@_NEEDS_SOURCE
+@NEEDS_SOURCE
 class TestDascoreCalls:
     """Each run in DASCore's calls of an operation with a JAX kernel agrees."""
 
-    @pytest.mark.parametrize("name", list(_harvest()))
+    @pytest.mark.parametrize("name", list(harvest("jax")))
     def test_call(self, name):
         """On jax, eager and piped, as on NumPy: values, dtype and errors."""
-        runs = _runs(name)
-        assert runs
-        for processor, patch, expected in runs:
-            _check_run(processor, patch, expected)
+        found = runs(name, "jax")
+        assert found
+        for processor, patch, expected in found:
+            check_run(processor, patch, expected, "jax", _holds)
 
     def test_every_kernel_runs(self):
         """DASCore's calls run every operation daskernel has a kernel for."""
-        assert set().union(*_harvest().values()) == _TAGS
+        assert set().union(*harvest("jax").values()) == _TAGS
 
 
-@_NEEDS_SOURCE
+@NEEDS_SOURCE
 class TestPlanKeys:
     """Each kernel takes the keys of DASCore's plans, every one optional."""
 
     def test_kernels_take_plan_keys(self):
         """The keywords are the baseline's keys for the operation, defaulting."""
-        path = _SOURCE / "scripts" / "_baselines" / "plans.tsv"
-        rows = [x.split("\t") for x in path.read_text("utf-8").splitlines()]
-        plans = {row[0]: set(row[1:]) for row in rows}
-        ours = {x for x in plans if hasattr(dc.Patch, x) and _ours(_processor(x))}
-        assert ours == _TAGS
-        for tag in ours:
-            kernel = _processor(tag).kernel_for("jax", "jax")
-            keywords = list(inspect.signature(kernel).parameters.values())[2:]
-            assert {x.name for x in keywords} == plans[tag]
-            assert all(x.kind is x.KEYWORD_ONLY for x in keywords)
-            assert all(x.default is None for x in keywords)
+        check_plan_keys("jax", _TAGS)
 
 
 # Chains of the operations with JAX kernels, run on the example patch.
@@ -301,17 +90,6 @@ _CHAINS = {
     .correlate_shift("time")
     .phase_weighted_stack("distance"),
 }
-
-
-def _assert_pipeline(pipe: dc.Pipeline, patch: dc.Patch):
-    """Assert a pipeline on jax gives what its steps give one at a time."""
-    on_jax = patch.set_backend("jax")
-    piped = pipe(on_jax)
-    _assert_same(piped, functools.reduce(lambda x, y: y(x), pipe.steps, on_jax), patch)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        _assert_same(piped, pipe(patch), patch)
-    _assert_compiled(pipe, on_jax)
 
 
 class TestPipelines:
