@@ -11,7 +11,7 @@ from dascore.backends import ArrayAPIBackend
 from dascore.exceptions import ParameterError
 
 from daskernel._compile import CacheInfo, ChainCompiler
-from daskernel.jax import _kernels
+from daskernel.jax import _kernels, _signal
 
 
 def _compile(chain, data, arrays):
@@ -24,9 +24,15 @@ def _signature(data) -> Hashable:
     return tuple(data.shape), np.dtype(data.dtype), data.sharding
 
 
+# The modules of daskernel's kernels.
+_MODULES = {_kernels.__name__, _signal.__name__}
+
+
 def _compiles(step) -> bool:
-    """Whether a step's kernel is one of daskernel's, all of which trace."""
-    return getattr(step.kernel, "__module__", None) == _kernels.__name__
+    """Whether a step's kernel is daskernel's and traces: findiff's orders don't."""
+    if step.kernel is _signal._differentiate:
+        return step.processor.order == 2
+    return getattr(step.kernel, "__module__", None) in _MODULES
 
 
 # The compiled runs of every jax backend; a run's key holds the device.

@@ -37,6 +37,9 @@ _SWEEP_NAMES = {"_DTYPES", "_MORE_CALLS", "_as_dtype"}
 # The operations daskernel.jax has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper"}
 _TAGS |= {"pass_filter", "dft", "idft"}
+_TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
+_TAGS |= {"differentiate", "integrate", "hilbert", "envelope"}
+_TAGS |= {"velocity_to_strain_rate", "velocity_to_strain_rate_edgeless"}
 # By the precision of the result, relative to the largest value; dB
 # spectra of single precision data lose most, far below their peak.
 _TOLERANCE = {16: 4e-3, 32: 1e-4, 64: 1e-10}
@@ -214,7 +217,9 @@ def _check_run(processor, patch, expected):
     pipe = dc.Pipeline(processor)
     assert eager.dtype == pipe(on_jax.drop_data()).dtype
     _assert_same(pipe(on_jax), eager, patch)
-    _assert_compiled(pipe, on_jax)
+    # findiff's orders run on NumPy, uncompiled.
+    if getattr(processor, "order", 2) == 2:
+        _assert_compiled(pipe, on_jax)
 
 
 def _assert_compiled(pipe: dc.Pipeline, patch: dc.Patch):
@@ -270,6 +275,12 @@ _CHAINS = {
     "odd": dc.Pipeline()
     .pass_filter(time=(None, 10), corners=3)
     .pass_filter(distance=(0.05, None), corners=5),
+    "signal": dc.Pipeline()
+    .differentiate("time")
+    .integrate("distance")
+    .envelope("time")
+    .roll(time=3, samples=True)
+    .standardize("distance"),
 }
 
 
@@ -347,3 +358,27 @@ class TestDetrend:
         on_jax = half.set_backend("jax")
         for out in (pipe(on_jax), on_jax.detrend("time", type="constant")):
             np.testing.assert_array_equal(np.asarray(out.data), expected)
+
+
+class TestNormalizeWindow:
+    """A windowed norm agrees with NumPy's, NaN left out of each window."""
+
+    @pytest.mark.parametrize("norm", ["l1", "l2", "max"])
+    def test_norm(self, norm):
+        """Each norm DASCore windows, around scattered NaN."""
+        patch = dc.get_example_patch()
+        data = np.asarray(patch.data).copy()
+        data[np.random.default_rng(0).random(data.shape) < 0.1] = np.nan
+        pipe = dc.Pipeline().normalize("time", norm=norm, window=5, samples=True)
+        _assert_pipeline(pipe, patch.new(data=data))
+
+
+class TestDifferentiate:
+    """Differentiating agrees with NumPy's `gradient` where DASCore's calls do not."""
+
+    def test_too_short(self):
+        """Two samples, by a step, are too few: a ValueError, as NumPy's."""
+        patch = dc.get_example_patch().select(time=(0, 2), samples=True)
+        for each in (patch, patch.set_backend("jax")):
+            with pytest.raises(ValueError, match="too small"):
+                each.differentiate("time")
