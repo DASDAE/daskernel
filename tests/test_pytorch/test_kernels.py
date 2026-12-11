@@ -7,6 +7,7 @@ import functools
 import dascore as dc
 import numpy as np
 import pytest
+import torch
 
 from tests.harness import (
     NEEDS_SOURCE,
@@ -22,7 +23,22 @@ _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idf
 _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"integrate", "hilbert", "envelope", "velocity_to_strain_rate_edgeless"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
+_TAGS |= {"whiten", "correlate_shift", "slope_filter"}
+_TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
+# DASCore's calls which fail on pytorch, and why.
+_BAND = pytest.mark.xfail(
+    raises=ValueError, reason="DASCore's whiten metadata gives np.finfo torch's dtype"
+)
+_NOISE = pytest.mark.xfail(
+    raises=AssertionError,
+    reason="A boolean's analytic signal vanishes: its phase is MKL's rounding",
+)
+_FAILS = {
+    f"calls/whiten_{x}": _BAND
+    for x in ("check", "dft", "four", "long", "smooth", "two", "units")
+}
+_FAILS |= {f"{x}/bool/phase_weighted_stack": _NOISE for x in ("matrix", "sweep")}
 
 
 def _holds(dtype) -> bool:
@@ -37,7 +53,9 @@ def _holds(dtype) -> bool:
 class TestDascoreCalls:
     """Each run in DASCore's calls of an operation with a PyTorch kernel agrees."""
 
-    @pytest.mark.parametrize("name", list(harvest("pytorch")))
+    @pytest.mark.parametrize(
+        "name", [pytest.param(x, marks=_FAILS.get(x, ())) for x in harvest("pytorch")]
+    )
     def test_call(self, name):
         """On pytorch, eager and piped, as on NumPy: values, dtype and errors."""
         found = runs(name, "pytorch")
@@ -78,6 +96,11 @@ _CHAINS = {
     .sobel_filter("distance", mode="nearest")
     .savgol_filter(2, time=6, samples=True, mode="wrap")
     .wiener_filter(time=4, distance=3, samples=True),
+    "spectral": dc.Pipeline()
+    .whiten(smooth_size=5, water_level=0.05, time=None)
+    .slope_filter(filt=[2e3, 2.2e3, 8e3, 2e4])
+    .correlate_shift("time")
+    .phase_weighted_stack("distance"),
 }
 
 
@@ -189,3 +212,62 @@ class TestWienerNoise:
         noise = np.full((patch.shape[0], 1), 0.1)
         pipe = dc.Pipeline().wiener_filter(time=5, samples=True, noise=noise)
         _assert_pipeline(pipe, patch)
+
+
+class TestDispersion:
+    """Dispersion images agree with NumPy's where DASCore's calls do not reach."""
+
+    @pytest.mark.parametrize("normalize", ["phase", None])
+    def test_extra_dim(self, normalize):
+        """Two shots of a gather, their spectra normalized or not."""
+        event = dc.get_example_patch("dispersion_event")
+        patch = event.isel(distance=slice(0, 30), time=slice(0, 600))
+        patch = patch.append_dims(shot=2)
+        patch = patch.new(data=np.asarray(patch.data) * np.array([1.0, -0.5]))
+        velocities = np.arange(100, 1500, 50)
+        pipe = dc.Pipeline().dispersion_phase_shift(velocities, normalize=normalize)
+        _assert_pipeline(pipe, patch)
+
+
+class TestTauP:
+    """Samples landing on whole indices interpolate as NumPy's, compiled too."""
+
+    def test_ramp(self):
+        """A ramp read two thirds of a sample later per channel: exact sums."""
+        data = np.tile(np.arange(32.0), (13, 1))
+        coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
+        patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+        _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
+
+
+class TestWhiten:
+    """Whitening agrees with NumPy's where DASCore's calls on pytorch do not reach."""
+
+    def test_float64_level(self):
+        """The floor takes the smoothed amplitudes' dtype, as NumPy's."""
+        patch = dc.get_example_patch()
+        single = patch.new(data=np.asarray(patch.data, np.float32))
+        pipe = dc.Pipeline().whiten(smooth_size=20.0, water_level=np.float64(0.05))
+        _assert_pipeline(pipe, single)
+
+    def test_band(self):
+        """A band, planned on NumPy's dtype: DASCore's metadata refuses torch's."""
+        patch = dc.get_example_patch()
+        whiten = dc.Patch.whiten.__processor__(smooth_size=5, time=(10, 20, 40, 60))
+        plan = whiten.get_metadata(patch.drop_data())[1]
+        kernel = type(whiten).kernel_for("pytorch", "pytorch")
+        data = np.asarray(patch.data)
+        got = kernel(whiten, torch.tensor(data), **plan).numpy()
+        want = whiten.numpy_kernel(data, **plan)
+        np.testing.assert_allclose(
+            got, want, rtol=1e-10, atol=1e-10 * np.abs(want).max()
+        )
+
+
+class TestWhitenConstant:
+    """A constant trace, as a dead channel, whitens to a spike, as NumPy's."""
+
+    def test_ones(self):
+        """Torch's FFT gives some empty bins a phase of pi."""
+        patch = dc.get_example_patch(shape=(2, 256))
+        _assert_pipeline(dc.Pipeline().whiten(), patch.new(data=np.ones(patch.shape)))

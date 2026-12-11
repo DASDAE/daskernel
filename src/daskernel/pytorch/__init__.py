@@ -21,6 +21,6 @@ Examples
 from daskernel.pytorch._backend import TorchBackend
 
 # Registers the kernels with DASCore.
-from daskernel.pytorch import _filters, _kernels, _signal
+from daskernel.pytorch import _filters, _kernels, _signal, _spectral
 
 __all__ = ["TorchBackend"]
