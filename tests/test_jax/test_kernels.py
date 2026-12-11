@@ -41,7 +41,8 @@ _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"differentiate", "integrate", "hilbert", "envelope"}
 _TAGS |= {"velocity_to_strain_rate", "velocity_to_strain_rate_edgeless"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
-_TAGS |= {"notch_filter"}
+_TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
+_TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 # By the precision of the result, relative to the largest value; dB
 # spectra of single precision data lose most, far below their peak.
 _TOLERANCE = {16: 4e-3, 32: 1e-4, 64: 1e-10}
@@ -184,7 +185,11 @@ def _assert_same(actual, expected, given):
     finite = np.isfinite(want)
     np.testing.assert_array_equal(np.isfinite(got), finite)
     got, want = got[finite], want[finite]
-    tolerance = _TOLERANCE[np.finfo(want.dtype).bits]
+    bits = np.finfo(want.dtype).bits
+    # NumPy's FFTs take half precision data in single, whatever the result.
+    if given.dtype.char == "e":
+        bits = min(bits, 32)
+    tolerance = _TOLERANCE[bits]
     scale = _largest(expected, given)
     np.testing.assert_allclose(got, want, rtol=tolerance, atol=tolerance * scale)
 
@@ -290,6 +295,11 @@ _CHAINS = {
     .savgol_filter(2, time=6, samples=True, mode="wrap")
     .wiener_filter(time=4, distance=3, samples=True)
     .notch_filter(time=60, q=30),
+    "spectral": dc.Pipeline()
+    .whiten(smooth_size=5, water_level=0.05, time=(10, 50))
+    .slope_filter(filt=[2e3, 2.2e3, 8e3, 2e4])
+    .correlate_shift("time")
+    .phase_weighted_stack("distance"),
 }
 
 
@@ -435,3 +445,40 @@ class TestSavgolEdges:
         """Ill-conditioned powers, then a window of one sample."""
         pipe = dc.Pipeline().savgol_filter(polyorder, time=length, samples=True)
         _assert_pipeline(pipe, dc.get_example_patch())
+
+
+class TestDispersion:
+    """Dispersion images agree with NumPy's where DASCore's calls do not reach."""
+
+    @pytest.mark.parametrize("normalize", ["phase", None])
+    def test_extra_dim(self, normalize):
+        """Two shots of a gather, their spectra normalized or not."""
+        event = dc.get_example_patch("dispersion_event")
+        patch = event.isel(distance=slice(0, 30), time=slice(0, 600))
+        patch = patch.append_dims(shot=2)
+        patch = patch.new(data=np.asarray(patch.data) * np.array([1.0, -0.5]))
+        velocities = np.arange(100, 1500, 50)
+        pipe = dc.Pipeline().dispersion_phase_shift(velocities, normalize=normalize)
+        _assert_pipeline(pipe, patch)
+
+
+class TestTauP:
+    """Samples landing on whole indices interpolate as NumPy's, compiled too."""
+
+    def test_ramp(self):
+        """A ramp read two thirds of a sample later per channel: exact sums."""
+        data = np.tile(np.arange(32.0), (13, 1))
+        coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
+        patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+        _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
+
+
+class TestWhiten:
+    """Single precision stays single with a NumPy water level."""
+
+    def test_float64_level(self):
+        """The floor takes the smoothed amplitudes' dtype, as NumPy's."""
+        patch = dc.get_example_patch()
+        single = patch.new(data=np.asarray(patch.data, np.float32))
+        pipe = dc.Pipeline().whiten(smooth_size=20.0, water_level=np.float64(0.05))
+        _assert_pipeline(pipe, single)

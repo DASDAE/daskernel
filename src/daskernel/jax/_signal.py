@@ -236,15 +236,15 @@ def _analytic(data, axis: int, dtype):
     """Return the analytic signal along an axis, as scipy's `hilbert`, in `dtype`."""
     if _kind(data.dtype) == "c":
         raise ValueError("x must be real.")
-    size = data.shape[axis]
-    # Negative frequencies zeroed and positive ones doubled.
-    weights = np.zeros(size, np.finfo(dtype).dtype)
-    weights[1 : (size + 1) // 2] = 2
+    size, real = data.shape[axis], np.finfo(dtype).dtype
+    # A real transform, as scipy's: positive frequencies doubled, negative zeroed.
+    weights = np.full(size // 2 + 1, 2, real)
     weights[0] = 1
     if size % 2 == 0:
-        weights[size // 2] = 1
-    spectrum = jnp.fft.fft(data.astype(dtype), axis=axis)
-    return jnp.fft.ifft(spectrum * _along(weights, axis, data.ndim), axis=axis)
+        weights[-1] = 1
+    spectrum = jnp.fft.rfft(data.astype(real), axis=axis)
+    spectrum = spectrum * _along(weights, axis, data.ndim)
+    return jnp.fft.ifft(spectrum, n=size, axis=axis)
 
 
 @register_kernel("hilbert", "jax")
