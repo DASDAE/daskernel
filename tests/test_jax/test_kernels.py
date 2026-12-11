@@ -425,3 +425,13 @@ class TestFilterErrors:
             call(patch)
         with pytest.raises(error.type):
             call(patch.set_backend("jax"))
+
+
+class TestSavgolEdges:
+    """The fits of the ends agree with scipy's, at high orders and one sample."""
+
+    @pytest.mark.parametrize("polyorder, length", [(8, 51), (0, 1)])
+    def test_interp(self, polyorder, length):
+        """Ill-conditioned powers, then a window of one sample."""
+        pipe = dc.Pipeline().savgol_filter(polyorder, time=length, samples=True)
+        _assert_pipeline(pipe, dc.get_example_patch())

@@ -134,9 +134,11 @@ def _savgol(x, length: int, order: int, mode: str, cval):
     half = length // 2
     first, last = x[..., :length], x[..., -length:]
     _refuse_unfinite(jnp.concatenate([first, last], axis=-1))
-    fits = [savgol_coeffs(length, order, pos=k, use="dot") for k in range(length)]
-    head = first @ np.stack(fits[:half]).T
-    tail = last @ np.stack(fits[length - half :]).T
+    # The fit's hat matrix, from an orthonormal basis of scaled powers.
+    basis, _ = np.linalg.qr(np.vander(np.linspace(-1, 1, length), order + 1))
+    hat = basis @ basis.T
+    head = first @ hat[:half].T
+    tail = last @ hat[length - half :].T
     n = x.shape[-1]
     return out.at[..., :half].set(head).at[..., n - half :].set(tail)
 
