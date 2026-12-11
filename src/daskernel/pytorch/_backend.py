@@ -12,7 +12,7 @@ from dascore.exceptions import ParameterError
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from daskernel._compile import CacheInfo, ChainCompiler
-from daskernel.pytorch import _kernels, _signal
+from daskernel.pytorch import _filters, _kernels, _signal
 
 # Dtypes torch holds but has few operations for.
 _REFUSED = {torch.uint16, torch.uint32, torch.uint64}
@@ -30,8 +30,12 @@ def _compile(chain, data, arrays):
     compiled by `torch.compile` at its first call.
     """
     graph = make_fx(chain, tracing_mode="fake")(data, _held(arrays, data.device))
-    # The graph's own forward, so Dynamo's cache of it goes with the graph.
-    compiled = torch.compile(graph.forward, fullgraph=True, dynamic=False)
+    # The graph's own forward, so Dynamo's cache of it goes with the graph;
+    # half precision rounded at each cast, as eagerly.
+    options = {"emulate_precision_casts": True}
+    compiled = torch.compile(
+        graph.forward, fullgraph=True, dynamic=False, options=options
+    )
     return lambda data, arrays: compiled(data, _held(arrays, data.device))
 
 
@@ -41,7 +45,7 @@ def _signature(data) -> Hashable:
 
 
 # The modules of daskernel's kernels.
-_MODULES = {x.__name__ for x in (_kernels, _signal)}
+_MODULES = {x.__name__ for x in (_filters, _kernels, _signal)}
 
 
 def _compiles(step) -> bool:
