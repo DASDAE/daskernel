@@ -1,0 +1,81 @@
+# Lint, then test against DASCore's dev branch, which holds the kernel
+# contract until its next release.
+name: tests
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# Supersede the previous run: by pull request, or by branch for pushes.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: run all pre-commits
+        run: uv tool run pre-commit run --all-files
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+
+    defaults:
+      run:
+        working-directory: daskernel
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: daskernel
+          fetch-depth: '0'
+          persist-credentials: false
+
+      # With its tags, which give it its version. Installed editable, its
+      # call tables are what the conformance tests run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: DASDAE/dascore
+          ref: dev
+          path: dascore
+          fetch-depth: '0'
+          fetch-tags: 'true'
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: install DASCore dev and daskernel
+        run: uv pip install --system -e ../dascore -e ".[jax,test]"
+
+      - name: run test suite
+        run: >-
+          python -m pytest tests -n 4
+          --cov daskernel --cov-report term-missing --cov-fail-under=100
