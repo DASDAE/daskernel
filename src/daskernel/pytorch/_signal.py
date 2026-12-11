@@ -56,6 +56,8 @@ def _windowed_norm(data, axis: int, norm: str, window: int):
     # Half precision widens, as scipy's filters do.
     data = _as_float(data)
     data = data.to(_torch(np.result_type(_numpy(data.dtype), np.float32)))
+    if not data.shape[axis]:
+        return data
     valid = data.isfinite()
     magnitude = torch.where(valid, data, 0).abs()
     if norm == "max":

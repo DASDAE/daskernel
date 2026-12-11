@@ -270,3 +270,13 @@ class TestEdgeless:
         patch = dc.get_example_patch().update_attrs(data_type="velocity")
         ints = patch.new(data=np.asarray(patch.data * 100, np.int16))
         _assert_pipeline(dc.Pipeline().velocity_to_strain_rate_edgeless(), ints)
+
+
+class TestNormalizeEmpty:
+    """A window over no samples gives no samples, as NumPy's."""
+
+    def test_empty(self):
+        """An empty selection."""
+        patch = dc.get_example_patch(shape=(7, 33)).select(time=(1, 2), relative=True)
+        pipe = dc.Pipeline().normalize("time", norm="l2", window=3, samples=True)
+        _assert_pipeline(pipe, patch)

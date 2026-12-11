@@ -52,6 +52,8 @@ def _windowed_norm(data, axis: int, norm: str, window: int):
     # Half precision widens, as scipy's filters do.
     data = _as_float(data)
     data = data.astype(np.result_type(data.dtype, np.float32))
+    if not data.shape[axis]:
+        return data
     valid = jnp.isfinite(data)
     magnitude = jnp.abs(jnp.where(valid, data, 0))
     if norm == "max":
