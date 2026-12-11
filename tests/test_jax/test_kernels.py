@@ -40,6 +40,8 @@ _TAGS |= {"pass_filter", "dft", "idft"}
 _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"differentiate", "integrate", "hilbert", "envelope"}
 _TAGS |= {"velocity_to_strain_rate", "velocity_to_strain_rate_edgeless"}
+_TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
+_TAGS |= {"notch_filter"}
 # By the precision of the result, relative to the largest value; dB
 # spectra of single precision data lose most, far below their peak.
 _TOLERANCE = {16: 4e-3, 32: 1e-4, 64: 1e-10}
@@ -281,6 +283,13 @@ _CHAINS = {
     .envelope("time")
     .roll(time=3, samples=True)
     .standardize("distance"),
+    # Boundary modes and even windows DASCore's calls do not use.
+    "filters": dc.Pipeline()
+    .gaussian_filter(time=2, distance=1, samples=True, mode="mirror")
+    .sobel_filter("distance", mode="nearest")
+    .savgol_filter(2, time=6, samples=True, mode="wrap")
+    .wiener_filter(time=4, distance=3, samples=True)
+    .notch_filter(time=60, q=30),
 }
 
 
@@ -382,3 +391,37 @@ class TestDifferentiate:
         for each in (patch, patch.set_backend("jax")):
             with pytest.raises(ValueError, match="too small"):
                 each.differentiate("time")
+
+
+class TestGaussianFilter:
+    """Integers truncated as scipy leaves them, its sums' rounding included."""
+
+    @pytest.mark.parametrize("sigma", [1, 2])
+    def test_flat_integers(self, sigma):
+        """Flat int32 data: summed in another order, some would lose one."""
+        patch = dc.get_example_patch()
+        flat = patch.new(data=np.full(patch.shape, 12345, np.int32))
+        pipe = dc.Pipeline().gaussian_filter(time=sigma, samples=True)
+        _assert_pipeline(pipe, flat)
+
+
+class TestFilterErrors:
+    """Filters refuse on jax what scipy refuses, where DASCore's calls do not."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda x: x.gaussian_filter(time=1, samples=True, mode="bad"),
+            lambda x: x.savgol_filter(1, time=3, samples=True, mode="bad"),
+            lambda x: x.savgol_filter(1, time=9, samples=True),
+            lambda x: x.notch_filter(time=60, q=30),
+        ],
+        ids=["gaussian_mode", "savgol_mode", "savgol_window", "notch_short"],
+    )
+    def test_raises_as_numpy(self, call):
+        """Five samples of time: the error NumPy's kernel raises."""
+        patch = dc.get_example_patch().select(time=(0, 5), samples=True)
+        with pytest.raises(Exception) as error:
+            call(patch)
+        with pytest.raises(error.type):
+            call(patch.set_backend("jax"))
