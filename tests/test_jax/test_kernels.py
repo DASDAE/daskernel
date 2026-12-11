@@ -460,3 +460,25 @@ class TestDispersion:
         velocities = np.arange(100, 1500, 50)
         pipe = dc.Pipeline().dispersion_phase_shift(velocities, normalize=normalize)
         _assert_pipeline(pipe, patch)
+
+
+class TestTauP:
+    """Samples landing on whole indices interpolate as NumPy's, compiled too."""
+
+    def test_ramp(self):
+        """A ramp read two thirds of a sample later per channel: exact sums."""
+        data = np.tile(np.arange(32.0), (13, 1))
+        coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
+        patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+        _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
+
+
+class TestWhiten:
+    """Single precision stays single with a NumPy water level."""
+
+    def test_float64_level(self):
+        """The floor takes the smoothed amplitudes' dtype, as NumPy's."""
+        patch = dc.get_example_patch()
+        single = patch.new(data=np.asarray(patch.data, np.float32))
+        pipe = dc.Pipeline().whiten(smooth_size=20.0, water_level=np.float64(0.05))
+        _assert_pipeline(pipe, single)

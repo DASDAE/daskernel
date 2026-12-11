@@ -50,7 +50,7 @@ def _whiten(
         amp = jnp.abs(data)
         smooth = _wrapped_mean(amp, window, axis)
         if (level := processor.water_level) is not None:
-            floor = level * jnp.max(smooth)
+            floor = (level * jnp.max(smooth)).astype(smooth.dtype)
             smooth = jnp.where(smooth < floor, floor, smooth)
         out = amp / smooth * out
     if env is not None:
@@ -88,8 +88,9 @@ def _slant_sum(data, offsets, dt):
     """
     size = data.shape[1]
     sample = jnp.arange(size, dtype=np.float64) + (offsets / dt)[:, None]
-    # Truncated, as int() is.
-    index = sample.astype(np.int64)
+    # Truncated, as int() is; computed once, so XLA can't round the
+    # gathers' copy apart from the weights'.
+    sample, index = lax.optimization_barrier((sample, sample.astype(np.int64)))
     low, high = (
         jnp.take_along_axis(data, index + x, axis=1, mode="clip") for x in (0, 1)
     )
