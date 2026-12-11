@@ -21,6 +21,7 @@ from tests.harness import (
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
 _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"integrate", "hilbert", "envelope", "velocity_to_strain_rate_edgeless"}
+_TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 
 
@@ -71,6 +72,12 @@ _CHAINS = {
     .envelope("time")
     .roll(time=3, samples=True)
     .standardize("distance"),
+    # Boundary modes and even windows DASCore's calls do not use.
+    "filters": dc.Pipeline()
+    .gaussian_filter(time=2, distance=1, samples=True, mode="mirror")
+    .sobel_filter("distance", mode="nearest")
+    .savgol_filter(2, time=6, samples=True, mode="wrap")
+    .wiener_filter(time=4, distance=3, samples=True),
 }
 
 
@@ -117,3 +124,57 @@ class TestNormalizeEmpty:
         patch = dc.get_example_patch(shape=(7, 33)).select(time=(1, 2), relative=True)
         pipe = dc.Pipeline().normalize("time", norm="l2", window=3, samples=True)
         _assert_pipeline(pipe, patch)
+
+
+class TestGaussianFilter:
+    """Integers truncated as scipy leaves them, its sums' rounding included."""
+
+    @pytest.mark.parametrize("sigma", [1, 2])
+    def test_flat_integers(self, sigma):
+        """Flat int32 data: summed in another order, some would lose one."""
+        patch = dc.get_example_patch()
+        flat = patch.new(data=np.full(patch.shape, 12345, np.int32))
+        pipe = dc.Pipeline().gaussian_filter(time=sigma, samples=True)
+        _assert_pipeline(pipe, flat)
+
+
+class TestSobelFilter:
+    """Booleans filtered as scipy's bytes."""
+
+    def test_booleans(self):
+        """Compiled with a transpose, whose casts of bytes inductor overflows."""
+        patch = dc.get_example_patch()
+        flags = patch.new(data=np.asarray(patch.data) > 0)
+        pipe = dc.Pipeline().sobel_filter("time", mode="constant", cval=1)
+        _assert_pipeline(pipe, flags)
+
+
+class TestFilterErrors:
+    """Filters refuse on pytorch what scipy refuses, where DASCore's calls do not."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda x: x.gaussian_filter(time=1, samples=True, mode="bad"),
+            lambda x: x.savgol_filter(1, time=3, samples=True, mode="bad"),
+            lambda x: x.savgol_filter(1, time=9, samples=True),
+        ],
+        ids=["gaussian_mode", "savgol_mode", "savgol_window"],
+    )
+    def test_raises_as_numpy(self, call):
+        """Five samples of time: the error NumPy's kernel raises."""
+        patch = dc.get_example_patch().select(time=(0, 5), samples=True)
+        with pytest.raises(Exception) as error:
+            call(patch)
+        with pytest.raises(error.type):
+            call(patch.set_backend("pytorch"))
+
+
+class TestSavgolEdges:
+    """The fits of the ends agree with scipy's, at high orders and one sample."""
+
+    @pytest.mark.parametrize("polyorder, length", [(8, 51), (0, 1)])
+    def test_interp(self, polyorder, length):
+        """Ill-conditioned powers, then a window of one sample."""
+        pipe = dc.Pipeline().savgol_filter(polyorder, time=length, samples=True)
+        _assert_pipeline(pipe, dc.get_example_patch())
