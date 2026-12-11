@@ -34,7 +34,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 
-keywords = ["geophysics", "distributed-acoustic-sensing", "jax"]
+keywords = ["geophysics", "distributed-acoustic-sensing", "jax", "pytorch"]
 
 # --- Dependencies
 
@@ -48,6 +48,8 @@ dependencies = [
 [project.optional-dependencies]
 
 jax = ["jax>=0.9"]
+
+pytorch = ["torch>=2.6"]
 
 test = [
     # DASCore's differentiate of orders other than 2, which jax runs on NumPy.
@@ -69,6 +71,7 @@ test = [
 # DASCore imports a namespace the first time its backend is named.
 [project.entry-points."dascore.kernels"]
 jax = "daskernel.jax"
+pytorch = "daskernel.pytorch"
 
 # --- External tool configuration
 

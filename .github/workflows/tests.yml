@@ -72,8 +72,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # CPU wheels, not PyPI's CUDA ones, which are several GB.
+      - name: install torch
+        run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+
       - name: install DASCore dev and daskernel
-        run: uv pip install --system -e ../dascore -e ".[jax,test]"
+        run: uv pip install --system -e ../dascore -e ".[jax,pytorch,test]"
 
       - name: run test suite
         run: >-

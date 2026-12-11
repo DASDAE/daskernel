@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import subprocess
 import sys
 import textwrap
@@ -17,18 +16,7 @@ from dascore.exceptions import ParameterError, PatchError
 from dascore.extensions import LazyBackend, register_kernel
 
 from daskernel.jax import JaxBackend, _backend, _kernels
-
-
-def _one_at_a_time(pipe: dc.Pipeline, patch: dc.Patch) -> dc.Patch:
-    """Return a patch run through a pipeline's steps, chained eagerly."""
-    return functools.reduce(lambda out, step: step(out), pipe.steps, patch)
-
-
-def _assert_close(actual: dc.Patch, expected: dc.Patch):
-    """Assert two patches hold the same dtype and nearly the same values."""
-    got, want = np.asarray(actual.data), np.asarray(expected.data)
-    assert got.dtype == want.dtype
-    np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-10 * np.abs(want).max())
+from tests.harness import Narrowing, assert_close, one_at_a_time
 
 
 def _ours(kernel):
@@ -55,17 +43,7 @@ def _unkeyed(processor, data):
     return data + data
 
 
-class _Narrowing(dc.PatchProcessor):
-    """State the data's dtype, while the JAX kernel makes float32."""
-
-    name = None
-
-    def get_dtype(self, dtype):
-        """Keep the dtype, which the kernel does not."""
-        return dtype
-
-
-@register_kernel(_Narrowing, "jax")
+@register_kernel(Narrowing, "jax")
 @_ours
 def _narrowing(processor, data):
     """Return the data as float32, against the dtype the metadata state."""
@@ -124,7 +102,7 @@ class TestPrecision:
     def test_kept(self, patch, dtype):
         """Single stays single and double stays double, piped and eagerly."""
         on_jax = patch.new(data=np.asarray(patch.data, dtype)).set_backend("jax")
-        for out in (self.pipe(on_jax), _one_at_a_time(self.pipe, on_jax)):
+        for out in (self.pipe(on_jax), one_at_a_time(self.pipe, on_jax)):
             assert out.data.dtype == dtype
 
     @pytest.mark.filterwarnings("ignore:median_filter has no jax")
@@ -140,8 +118,8 @@ class TestPrecision:
         """DASCore's own kernels, and steps through NumPy, give NumPy's float64."""
         on_jax = patch.set_backend("jax")
         expected = pipe(patch)
-        for out in (pipe(on_jax), _one_at_a_time(pipe, on_jax)):
-            _assert_close(out, expected)
+        for out in (pipe(on_jax), one_at_a_time(pipe, on_jax)):
+            assert_close(out, expected)
 
 
 class TestRunChain:
@@ -156,7 +134,7 @@ class TestRunChain:
         self.pipe(first)
         out = self.pipe(second)
         assert backend.cache_info() == (1, 1, 3, 1)
-        _assert_close(out, _one_at_a_time(self.pipe, second))
+        assert_close(out, one_at_a_time(self.pipe, second))
 
     def test_no_reuse_other_shape(self, patch, backend):
         """A patch of another shape compiles its own."""
@@ -198,7 +176,7 @@ class TestRunChain:
         steps = [dc.Pipeline().detrend("time"), dc.Pipeline().abs()]
         steps.insert(place, dc.Pipeline().decimate(time=2))
         pipe = dc.Pipeline(*steps)
-        _assert_close(pipe(patch.set_backend(backend)), pipe(patch))
+        assert_close(pipe(patch.set_backend(backend)), pipe(patch))
         # In the middle, it splits the run in two.
         assert backend.cache_info().misses == (2 if place == 1 else 1)
 
@@ -207,12 +185,12 @@ class TestRunChain:
         """A step with no key runs as it is, those either side compiled."""
         pipe = dc.Pipeline().detrend("time").pipe(_Unkeyed(other=object())).abs()
         on_jax = patch.set_backend(backend)
-        _assert_close(pipe(on_jax), _one_at_a_time(pipe, on_jax))
+        assert_close(pipe(on_jax), one_at_a_time(pipe, on_jax))
         assert backend.cache_info()[1:] == (2, 3, 2)
 
     def test_other_dtype_refused(self, patch, backend):
         """A kernel making another dtype than the metadata state is refused."""
-        pipe = dc.Pipeline().abs().pipe(_Narrowing())
+        pipe = dc.Pipeline().abs().pipe(Narrowing())
         with pytest.raises(PatchError, match="metadata stated"):
             pipe(patch.set_backend(backend))
         assert backend.cache_info().currsize == 0
@@ -225,7 +203,7 @@ class TestRunChain:
         out = lazy[0].pass_filter(time=(None, 10)).abs().load()
         expected = dc.spool(path)[0].pass_filter(time=(None, 10)).abs()
         assert isinstance(out.data, jax.Array)
-        _assert_close(out, expected)
+        assert_close(out, expected)
         assert backend.cache_info().misses == 1
 
 
@@ -241,7 +219,7 @@ class TestPassFilterPadding:
         """Too short to pad a traced filter, it runs eagerly and is not kept."""
         # Three corners make one first-order section, so scipy pads 12.
         pipe = dc.Pipeline().pass_filter(time=(None, 10), corners=3)
-        _assert_close(pipe(short.set_backend(backend)), pipe(short))
+        assert_close(pipe(short.set_backend(backend)), pipe(short))
         assert backend.cache_info().currsize == 0
 
     def test_too_short_raises(self, short):

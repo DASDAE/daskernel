@@ -37,8 +37,9 @@ class ChainCompiler:
     Parameters
     ----------
     compile
-        Called as ``compile(chain, data, arrays)``; returns `chain` compiled
-        for data and arrays like those, which it is called with after.
+        Called as ``compile(chain, data, arrays)``; returns `chain` compiled,
+        now or at its first call, for data and arrays like those, which it is
+        called with after.
     signature
         Returns what a compiled run is specialized to of the data handed to
         it, as their shape and dtype.
@@ -102,16 +103,19 @@ class ChainCompiler:
             else:
                 self._hits += 1
                 self._runs.move_to_end(key)
-        if compiled is None:
-            try:
-                compiled = self._compile(_chain(steps), data, arrays)
-            except Exception:
-                return _each(steps, data, hold)
-            with self._lock:
-                self._runs[key] = compiled
-                while len(self._runs) > self._maxsize:
-                    self._runs.popitem(last=False)
-        return hold(compiled(data, arrays))
+        if compiled is not None:
+            return hold(compiled(data, arrays))
+        try:
+            compiled = self._compile(_chain(steps), data, arrays)
+            # Called here, since a library may compile at the first call.
+            out = compiled(data, arrays)
+        except Exception:
+            return _each(steps, data, hold)
+        with self._lock:
+            self._runs[key] = compiled
+            while len(self._runs) > self._maxsize:
+                self._runs.popitem(last=False)
+        return hold(out)
 
 
 def _chain(steps) -> Callable:

@@ -1,9 +1,9 @@
 # daskernel
 
-[DASCore](https://dascore.org) kernels for JAX (more backends coming).
+[DASCore](https://dascore.org) kernels for JAX and PyTorch.
 
 ```bash
-pip install "daskernel[jax] @ git+https://github.com/DASDAE/daskernel"
+pip install "daskernel[jax] @ git+https://github.com/DASDAE/daskernel"  # or [pytorch]
 ```
 
 Requires DASCore's `dev` branch.
