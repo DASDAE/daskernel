@@ -239,6 +239,7 @@ def _pass_filter(processor, data, *, axis=None, sos=None):
     moved = jnp.moveaxis(data, axis, 0)
     x = moved.reshape(moved.shape[0], -1)
     out = _zero_phase(sos, x) if processor.zerophase else _forward(sos, x)
+    out = out.astype(processor.get_dtype(np.dtype(data.dtype)))
     return jnp.moveaxis(out.reshape(out.shape[:1] + moved.shape[1:]), 0, axis)
 
 
