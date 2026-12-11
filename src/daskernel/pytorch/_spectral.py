@@ -65,7 +65,8 @@ def _whiten(
     """Return the data with flattened, or smoothed, amplitudes and their phases."""
     if transform:
         data = _dft(processor, data, **dft)
-    out = torch.exp(1j * data.angle())
+    # Zero's phase is zero, as NumPy's FFT leaves it; torch's may be -0.0, or pi.
+    out = torch.where(data == 0, 1, torch.exp(1j * data.angle()))
     if window is not None:
         amp = data.abs()
         smooth = _wrapped_mean(amp, window, axis)

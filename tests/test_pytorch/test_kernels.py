@@ -262,3 +262,12 @@ class TestWhiten:
         np.testing.assert_allclose(
             got, want, rtol=1e-10, atol=1e-10 * np.abs(want).max()
         )
+
+
+class TestWhitenConstant:
+    """A constant trace, as a dead channel, whitens to a spike, as NumPy's."""
+
+    def test_ones(self):
+        """Torch's FFT gives some empty bins a phase of pi."""
+        patch = dc.get_example_patch(shape=(2, 256))
+        _assert_pipeline(dc.Pipeline().whiten(), patch.new(data=np.ones(patch.shape)))
