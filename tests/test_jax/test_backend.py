@@ -131,7 +131,7 @@ class TestPrecision:
     @pytest.mark.parametrize(
         "pipe",
         [
-            dc.Pipeline().normalize("time"),
+            dc.Pipeline().demean("time"),
             dc.Pipeline().median_filter(time=5, samples=True),
         ],
         ids=["dascore", "numpy"],

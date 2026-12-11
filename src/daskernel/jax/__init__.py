@@ -26,6 +26,6 @@ jax.config.update("jax_enable_x64", True)
 from daskernel.jax._backend import JaxBackend
 
 # Registers the kernels with DASCore.
-from daskernel.jax import _kernels
+from daskernel.jax import _kernels, _signal
 
 __all__ = ["JaxBackend"]

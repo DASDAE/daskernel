@@ -50,6 +50,8 @@ dependencies = [
 jax = ["jax>=0.9"]
 
 test = [
+    # DASCore's differentiate of orders other than 2, which jax runs on NumPy.
+    "findiff",
     "pytest",
     "pytest-cov>=4",
     "pytest-xdist",
