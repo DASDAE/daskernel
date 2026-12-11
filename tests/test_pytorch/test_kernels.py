@@ -19,6 +19,8 @@ from tests.harness import (
 
 # The operations daskernel.pytorch has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
+_TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
+_TAGS |= {"integrate", "hilbert", "envelope", "velocity_to_strain_rate_edgeless"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 
 
@@ -62,6 +64,13 @@ _CHAINS = {
     "envelope": dc.Pipeline().dft("time").conj().idft().real().abs(),
     "spectrum": dc.Pipeline().taper(time=0.05).dft("time", real=True, output="PSD"),
     "phase": dc.Pipeline().dft("time", real=True).angle(),
+    # No radians in the example's units: strain is skipped.
+    "signal": dc.Pipeline()
+    .radians_to_strain()
+    .integrate("distance")
+    .envelope("time")
+    .roll(time=3, samples=True)
+    .standardize("distance"),
 }
 
 
@@ -75,3 +84,26 @@ class TestPipelines:
         patch = dc.get_example_patch()
         patch = patch.new(data=np.asarray(patch.data, dtype))
         _assert_pipeline(_CHAINS[name], patch)
+
+
+class TestNormalizeWindow:
+    """A windowed norm agrees with NumPy's, NaN left out of each window."""
+
+    @pytest.mark.parametrize("norm", ["l1", "l2", "max"])
+    def test_norm(self, norm):
+        """Each norm DASCore windows, around scattered NaN."""
+        patch = dc.get_example_patch()
+        data = np.asarray(patch.data).copy()
+        data[np.random.default_rng(0).random(data.shape) < 0.1] = np.nan
+        pipe = dc.Pipeline().normalize("time", norm=norm, window=5, samples=True)
+        _assert_pipeline(pipe, patch.new(data=data))
+
+
+class TestEdgeless:
+    """Integers by the example's integer gauge divide to float64, as NumPy's."""
+
+    def test_integer_gauge(self):
+        """Not torch's float32."""
+        patch = dc.get_example_patch().update_attrs(data_type="velocity")
+        ints = patch.new(data=np.asarray(patch.data * 100, np.int16))
+        _assert_pipeline(dc.Pipeline().velocity_to_strain_rate_edgeless(), ints)

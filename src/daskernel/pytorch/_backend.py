@@ -12,7 +12,7 @@ from dascore.exceptions import ParameterError
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from daskernel._compile import CacheInfo, ChainCompiler
-from daskernel.pytorch import _kernels
+from daskernel.pytorch import _kernels, _signal
 
 # Dtypes torch holds but has few operations for.
 _REFUSED = {torch.uint16, torch.uint32, torch.uint64}
@@ -40,9 +40,13 @@ def _signature(data) -> Hashable:
     return tuple(data.shape), data.dtype, data.device, data.is_conj(), data.is_neg()
 
 
+# The modules of daskernel's kernels.
+_MODULES = {x.__name__ for x in (_kernels, _signal)}
+
+
 def _compiles(step) -> bool:
     """Whether a step's kernel is daskernel's."""
-    return getattr(step.kernel, "__module__", None) == _kernels.__name__
+    return getattr(step.kernel, "__module__", None) in _MODULES
 
 
 # The compiled runs of every pytorch backend; a run's key holds the device.

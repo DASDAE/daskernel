@@ -260,3 +260,13 @@ class TestWhiten:
         single = patch.new(data=np.asarray(patch.data, np.float32))
         pipe = dc.Pipeline().whiten(smooth_size=20.0, water_level=np.float64(0.05))
         _assert_pipeline(pipe, single)
+
+
+class TestEdgeless:
+    """Integers by the example's integer gauge divide to float64, as NumPy's."""
+
+    def test_integer_gauge(self):
+        """Not JAX's float32."""
+        patch = dc.get_example_patch().update_attrs(data_type="velocity")
+        ints = patch.new(data=np.asarray(patch.data * 100, np.int16))
+        _assert_pipeline(dc.Pipeline().velocity_to_strain_rate_edgeless(), ints)

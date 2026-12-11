@@ -181,7 +181,8 @@ def _edgeless(processor, data, *, ahead=None, behind=None, gauge_length=None):
     single = _single(data.dtype)
     # Single precision divides in double, as NumPy's.
     gauge = np.float64(gauge_length) if single else gauge_length
-    out = (data[ahead] - data[behind]) / _operand(gauge)
+    # Integers divide to float64, as NumPy's, by an integer gauge too.
+    out = _as_float(data[ahead] - data[behind]) / _operand(gauge)
     return out.astype(data.dtype) if single else out
 
 
