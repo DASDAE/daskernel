@@ -81,6 +81,11 @@ class TestFromArray:
             out = TorchBackend().from_array(patch.data)
         np.testing.assert_array_equal(out.numpy(), patch.data)
 
+    def test_reversed_copied(self):
+        """Reversed data, which torch takes no negative strides of, are copied."""
+        data = np.arange(4.0)[::-1]
+        np.testing.assert_array_equal(TorchBackend().from_array(data).numpy(), data)
+
     def test_big_endian_held_native(self):
         """Big-endian data are held in native order, with the same values."""
         data = np.arange(4, dtype=">f4")
@@ -129,6 +134,14 @@ class TestRunChain:
         out = self.pipe(second)
         assert backend.cache_info() == (1, 1, 3, 1)
         assert_close(out, one_at_a_time(self.pipe, second))
+
+    def test_conjugate_view_own_run(self, patch, backend):
+        """A conjugate view, which torch holds unresolved, compiles its own run."""
+        data = patch.set_backend(backend).data.to(torch.complex128) * (1 + 2j)
+        pipe = dc.Pipeline().real()
+        pipe(patch.set_backend(backend).new(data=data))
+        out = pipe(patch.set_backend(backend).new(data=data.conj()))
+        np.testing.assert_array_equal(out.data.numpy(), data.real.numpy())
 
     def test_no_reuse_other_shape(self, patch, backend):
         """A patch of another shape compiles its own."""

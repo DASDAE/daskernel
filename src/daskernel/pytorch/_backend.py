@@ -36,8 +36,8 @@ def _compile(chain, data, arrays):
 
 
 def _signature(data) -> Hashable:
-    """Return what a compiled run is specialized to: shape, dtype, device."""
-    return tuple(data.shape), data.dtype, data.device
+    """Return what a compiled run is specialized to: shape, dtype, device, views."""
+    return tuple(data.shape), data.dtype, data.device, data.is_conj(), data.is_neg()
 
 
 def _compiles(step) -> bool:
@@ -80,8 +80,8 @@ class TorchBackend(ArrayAPIBackend):
         """
         Return an array as a tensor, keeping its dtype.
 
-        NumPy data which are big-endian or not writable, which torch takes
-        neither of, are copied. Data of a dtype torch, or the device, has no
+        NumPy data which are big-endian, not writable or reversed, which torch
+        takes none of, are copied. Data of a dtype torch, or the device, has no
         tensors of, as long double, or few operations for, as uint32, are
         refused rather than narrowed.
 
@@ -91,7 +91,9 @@ class TorchBackend(ArrayAPIBackend):
             If torch cannot hold the data's dtype.
         """
         if isinstance(array, np.ndarray) and not (
-            array.dtype.isnative and array.flags.writeable
+            array.dtype.isnative
+            and array.flags.writeable
+            and min(array.strides, default=0) >= 0
         ):
             array = array.astype(array.dtype.newbyteorder("="))
         try:

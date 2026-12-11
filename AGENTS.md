@@ -4,6 +4,7 @@
 - Follow DASCore's `.agents/conventions.md`. Unwrapped Markdown.
 - Kernels follow DASCore's kernel contract (`interfaces.qmd`); plan keys from `plans.tsv`, each optional.
 - One namespace per library; `_compile.py` stays library-neutral.
+- No kernel for an op that would run on NumPy; NumPy only for host-side constants. Decline per processor with `register_kernel(..., accepts=)`.
 - Dev env: uv venv with DASCore `dev` installed editable, then CPU torch, then `-e .[jax,pytorch,test]`.
 
 ```bash
