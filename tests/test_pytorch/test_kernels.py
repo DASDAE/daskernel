@@ -178,3 +178,14 @@ class TestSavgolEdges:
         """Ill-conditioned powers, then a window of one sample."""
         pipe = dc.Pipeline().savgol_filter(polyorder, time=length, samples=True)
         _assert_pipeline(pipe, dc.get_example_patch())
+
+
+class TestWienerNoise:
+    """Per-channel noise estimates broadcast, as NumPy's."""
+
+    def test_array(self):
+        """A noise estimate for each channel."""
+        patch = dc.get_example_patch()
+        noise = np.full((patch.shape[0], 1), 0.1)
+        pipe = dc.Pipeline().wiener_filter(time=5, samples=True, noise=noise)
+        _assert_pipeline(pipe, patch)

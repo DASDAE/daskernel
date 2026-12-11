@@ -194,6 +194,11 @@ def _wiener_filter(processor, data, *, axes=None, size=None):
     local = mean(data)
     # Squared in the data's dtype, as NumPy does.
     variance = mean(data * data) - local * local
-    noise = variance.mean() if processor.noise is None else processor.noise
+    noise = processor.noise
+    if noise is None:
+        noise = variance.mean()
+    elif np.ndim(noise):
+        # Per-channel estimates, as NumPy broadcasts them.
+        noise = _tensor(noise, data.device)
     out = (data.to(work) - local) * (1 - noise / variance) + local
     return torch.where(_less(variance, noise), local, out).to(dtype)
