@@ -49,8 +49,12 @@ _MODULES = {x.__name__ for x in (_filters, _kernels, _signal, _spectral)}
 
 
 def _compiles(step) -> bool:
-    """Whether a step's kernel is daskernel's."""
-    return getattr(step.kernel, "__module__", None) in _MODULES
+    """Whether a step's kernel is daskernel's, and raises alike traced."""
+    if getattr(step.kernel, "__module__", None) not in _MODULES:
+        return False
+    # A pole at one is refused eagerly; traced, the sections are unknown.
+    sos = step.plan.get("sos")
+    return sos is None or not np.any(1 + sos[:, 4] + sos[:, 5] == 0)
 
 
 # The compiled runs of every pytorch backend; a run's key holds the device.
