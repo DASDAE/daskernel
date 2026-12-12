@@ -171,7 +171,7 @@ class TestNormalizeWindow:
 
 
 class TestDifferentiate:
-    """Differentiating agrees with NumPy's `gradient` where DASCore's calls do not."""
+    """Differentiating agrees with NumPy's where DASCore's calls do not."""
 
     def test_too_short(self):
         """Two samples, by a step, are too few: a ValueError, as NumPy's."""
@@ -179,6 +179,14 @@ class TestDifferentiate:
         for each in (patch, patch.set_backend("jax")):
             with pytest.raises(ValueError, match="too small"):
                 each.differentiate("time")
+
+    def test_declined(self):
+        """Orders but 2 run DASCore's NumPy kernel, between compiled runs."""
+        patch = dc.get_example_patch().update_attrs(data_type="velocity")
+        pipe = dc.Pipeline().velocity_to_strain_rate(4, 4).differentiate("time", 4)
+        pipe = pipe.differentiate("distance")
+        with pytest.warns(UserWarning, match="no jax implementation"):
+            _assert_pipeline(pipe, patch)
 
 
 class TestGaussianFilter:

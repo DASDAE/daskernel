@@ -23,6 +23,7 @@ _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idf
 _TAGS |= {"pass_filter", "notch_filter"}
 _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"integrate", "hilbert", "envelope", "velocity_to_strain_rate_edgeless"}
+_TAGS |= {"differentiate", "velocity_to_strain_rate"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
@@ -146,6 +147,36 @@ class TestEdgeless:
         patch = dc.get_example_patch().update_attrs(data_type="velocity")
         ints = patch.new(data=np.asarray(patch.data * 100, np.int16))
         _assert_pipeline(dc.Pipeline().velocity_to_strain_rate_edgeless(), ints)
+
+
+class TestDifferentiate:
+    """Differentiating agrees with NumPy's where DASCore's calls do not."""
+
+    def test_single_uneven_ends(self):
+        """Float32 ends on uneven coordinates are weighed in double, as NumPy's."""
+        col = np.array([1, 1.000001, 1.000002], np.float32)
+        coords = {"distance": [0, 0.3, 0.5], "time": [0.0, 1.0]}
+        dims = ("distance", "time")
+        patch = dc.Patch(data=np.stack([col, col], 1), coords=coords, dims=dims)
+        expected = patch.differentiate("distance").data
+        out = dc.Pipeline().differentiate("distance")(patch.set_backend("pytorch"))
+        # Relative to the derivative, which the data's scale hides.
+        assert np.allclose(np.asarray(out.data), expected, rtol=1e-6, atol=0)
+
+    def test_too_short(self):
+        """Two samples are too few: a ValueError, as NumPy's."""
+        patch = dc.get_example_patch().select(time=(0, 2), samples=True)
+        for each in (patch, patch.set_backend("pytorch")):
+            with pytest.raises(ValueError, match="too small"):
+                each.differentiate("time")
+
+    def test_declined(self):
+        """Orders but 2 run DASCore's NumPy kernel, between compiled runs."""
+        patch = dc.get_example_patch().update_attrs(data_type="velocity")
+        pipe = dc.Pipeline().velocity_to_strain_rate(4, 4).differentiate("time", 4)
+        pipe = pipe.differentiate("distance")
+        with pytest.warns(UserWarning, match="no torch implementation"):
+            _assert_pipeline(pipe, patch)
 
 
 class TestNormalizeEmpty:
