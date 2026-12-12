@@ -139,8 +139,11 @@ def _gradient(data, spacing, axis: int):
     else:
         size = (data.shape[0] - 1,)
         steps = torch.full(size, spacing, dtype=torch.float64, device=data.device)
+    # Steps as one-element tensors, which torch, unlike 0-d ones, promotes
+    # to double, as NumPy's float64 steps do.
+    head, tail = steps[:2, None], steps[-2:, None]
     # NumPy takes values evenly spaced as a step: a central difference.
-    even = (data[2:] - data[:-2]) / (2 * steps[0])
+    even = (data[2:] - data[:-2]) / (2 * head[0])
     one, two = (_along(x, 0, data.ndim) for x in (steps[:-1], steps[1:]))
     uneven = (
         -two / (one * (one + two)) * data[:-2]
@@ -148,13 +151,13 @@ def _gradient(data, spacing, axis: int):
         + one / (two * (one + two)) * data[2:]
     )
     inner = torch.where((steps == steps[0]).all(), even, uneven)
-    one, two = steps[0], steps[1]
+    one, two = head
     first = (
         -(2 * one + two) / (one * (one + two)) * data[0]
         + (one + two) / (one * two) * data[1]
         - one / (two * (one + two)) * data[2]
     )
-    one, two = steps[-2], steps[-1]
+    one, two = tail
     last = (
         two / (one * (one + two)) * data[-3]
         - (two + one) / (one * two) * data[-2]

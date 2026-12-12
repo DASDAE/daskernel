@@ -152,6 +152,17 @@ class TestEdgeless:
 class TestDifferentiate:
     """Differentiating agrees with NumPy's where DASCore's calls do not."""
 
+    def test_single_uneven_ends(self):
+        """Float32 ends on uneven coordinates are weighed in double, as NumPy's."""
+        col = np.array([1, 1.000001, 1.000002], np.float32)
+        coords = {"distance": [0, 0.3, 0.5], "time": [0.0, 1.0]}
+        dims = ("distance", "time")
+        patch = dc.Patch(data=np.stack([col, col], 1), coords=coords, dims=dims)
+        expected = patch.differentiate("distance").data
+        out = dc.Pipeline().differentiate("distance")(patch.set_backend("pytorch"))
+        # Relative to the derivative, which the data's scale hides.
+        assert np.allclose(np.asarray(out.data), expected, rtol=1e-6, atol=0)
+
     def test_too_short(self):
         """Two samples are too few: a ValueError, as NumPy's."""
         patch = dc.get_example_patch().select(time=(0, 2), samples=True)
