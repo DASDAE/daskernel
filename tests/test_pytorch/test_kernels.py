@@ -138,6 +138,8 @@ class TestPassFilter:
         for on in (single, single.set_backend("pytorch")):
             with pytest.raises(ValueError, match="pole at z = 1"):
                 on.pass_filter(time=(0.005, None))
+        with pytest.raises(ValueError, match="pole at z = 1"):
+            dc.Pipeline().pass_filter(time=(0.005, None))(single.set_backend("pytorch"))
 
 
 class TestNormalizeWindow:
