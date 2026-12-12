@@ -20,6 +20,7 @@ from tests.harness import (
 
 # The operations daskernel.pytorch has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
+_TAGS |= {"pass_filter", "notch_filter"}
 _TAGS |= {"flip", "roll", "normalize", "standardize", "radians_to_strain"}
 _TAGS |= {"integrate", "hilbert", "envelope", "velocity_to_strain_rate_edgeless"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
@@ -79,10 +80,14 @@ class TestPlanKeys:
 
 # Chains of the operations with PyTorch kernels, run on the example patch.
 _CHAINS = {
-    "filtered": dc.Pipeline().detrend("time").taper(time=0.1).abs(),
+    "filtered": dc.Pipeline().detrend("time").taper(time=0.1).pass_filter(time=(1, 40)),
     "envelope": dc.Pipeline().dft("time").conj().idft().real().abs(),
     "spectrum": dc.Pipeline().taper(time=0.05).dft("time", real=True, output="PSD"),
     "phase": dc.Pipeline().dft("time", real=True).angle(),
+    # Odd orders hold a first-order section, padded less.
+    "odd": dc.Pipeline()
+    .pass_filter(time=(None, 10), corners=3)
+    .pass_filter(distance=(0.05, None), corners=5),
     # No radians in the example's units: strain is skipped.
     "signal": dc.Pipeline()
     .radians_to_strain()
@@ -95,7 +100,8 @@ _CHAINS = {
     .gaussian_filter(time=2, distance=1, samples=True, mode="mirror")
     .sobel_filter("distance", mode="nearest")
     .savgol_filter(2, time=6, samples=True, mode="wrap")
-    .wiener_filter(time=4, distance=3, samples=True),
+    .wiener_filter(time=4, distance=3, samples=True)
+    .notch_filter(time=60, q=30),
     "spectral": dc.Pipeline()
     .whiten(smooth_size=5, water_level=0.05, time=None)
     .slope_filter(filt=[2e3, 2.2e3, 8e3, 2e4])
@@ -114,6 +120,24 @@ class TestPipelines:
         patch = dc.get_example_patch()
         patch = patch.new(data=np.asarray(patch.data, dtype))
         _assert_pipeline(_CHAINS[name], patch)
+
+
+class TestPassFilter:
+    """Filtering single precision data agrees with NumPy's."""
+
+    def test_single_offset_removed(self):
+        """A highpass takes a constant offset out of float32 data, to zero."""
+        patch = dc.get_example_patch()
+        offset = patch.new(data=np.full(patch.shape, 4, np.float32))
+        _assert_pipeline(dc.Pipeline().pass_filter(time=(0.01, None)), offset)
+
+    def test_single_pole_at_one(self):
+        """Single sections summing to a pole at one raise eagerly, as scipy's."""
+        patch = dc.get_example_patch()
+        single = patch.new(data=np.asarray(patch.data, np.float32))
+        for on in (single, single.set_backend("pytorch")):
+            with pytest.raises(ValueError, match="pole at z = 1"):
+                on.pass_filter(time=(0.005, None))
 
 
 class TestNormalizeWindow:
@@ -181,8 +205,9 @@ class TestFilterErrors:
             lambda x: x.gaussian_filter(time=1, samples=True, mode="bad"),
             lambda x: x.savgol_filter(1, time=3, samples=True, mode="bad"),
             lambda x: x.savgol_filter(1, time=9, samples=True),
+            lambda x: x.notch_filter(time=60, q=30),
         ],
-        ids=["gaussian_mode", "savgol_mode", "savgol_window"],
+        ids=["gaussian_mode", "savgol_mode", "savgol_window", "notch_short"],
     )
     def test_raises_as_numpy(self, call):
         """Five samples of time: the error NumPy's kernel raises."""

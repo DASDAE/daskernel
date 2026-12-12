@@ -1,22 +1,29 @@
 """
-PyTorch kernels for DASCore's window filters; see `_kernels`.
+PyTorch kernels for DASCore's window and notch filters; see `_kernels`.
 
-The notch filter has none: its `filtfilt` is a recursion, which torch has no
-scan for. The median and Hampel filters have none, as on JAX.
+The median and Hampel filters have none, as on JAX.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
 import torch
 from dascore.extensions import register_kernel
 from scipy.signal import savgol_coeffs
-from torch.fx.experimental.symbolic_shapes import GuardOnDataDependentSymNode
 from torch.nn import functional
 
-from daskernel.pytorch._kernels import _numpy, _tensor, _torch
+from daskernel.pytorch._kernels import (
+    _numpy,
+    _refuse,
+    _refuse_short,
+    _rows,
+    _tensor,
+    _torch,
+    _zero_phase,
+)
 
 # ndimage's boundary modes, as np.pad's.
 _PADS = {
@@ -111,16 +118,6 @@ def _sobel_filter(processor, data, *, axis=None):
     return _ndimage(data, [(axis, _DIFFERENCE, mode), *others], processor.cval)
 
 
-def _refuse_unfinite(edges):
-    """Raise as scipy's fit of the edges does if they hold NaN or inf, unless traced."""
-    try:
-        finite = bool(edges.isfinite().all())
-    except GuardOnDataDependentSymNode:
-        return
-    if not finite:
-        raise ValueError("array must not contain infs or NaNs")
-
-
 def _savgol(x, length: int, order: int, mode: str, cval):
     """Return scipy's `savgol_filter` of float64 data along their last axis."""
     weights = savgol_coeffs(length, order)[::-1]
@@ -139,7 +136,8 @@ def _savgol(x, length: int, order: int, mode: str, cval):
     # The ends: polynomials fit to the first and last windows.
     half = length // 2
     first, last = x[..., :length], x[..., -length:]
-    _refuse_unfinite(torch.cat([first, last], -1))
+    edges = torch.cat([first, last], -1)
+    _refuse(~edges.isfinite(), "array must not contain infs or NaNs")
     # The fit's hat matrix, from an orthonormal basis of scaled powers.
     basis, _ = np.linalg.qr(np.vander(np.linspace(-1, 1, length), order + 1))
     hat = _tensor(basis @ basis.T, x.device)
@@ -202,3 +200,17 @@ def _wiener_filter(processor, data, *, axes=None, size=None):
         noise = _tensor(noise, data.device)
     out = (data.to(work) - local) * (1 - noise / variance) + local
     return torch.where(_less(variance, noise), local, out).to(dtype)
+
+
+@register_kernel("notch_filter", "pytorch")
+def _notch_filter(processor, data, *, filters=None):
+    """Return the data with each notch run forward and back, as scipy's `filtfilt`."""
+    dtype = _torch(processor.get_dtype(_numpy(data.dtype)))
+    for axis, b, a in filters:
+        # One section, normalized as iirnotch makes it.
+        sos = torch.cat([_tensor(b, data.device), _tensor(a, data.device)])[None]
+        edge = 3 * max(len(b), len(a))
+        _refuse_short(data.shape[axis], edge)
+        filtered = functools.partial(_zero_phase, sos, width=edge, edge=edge)
+        data = _rows(data, axis, filtered)
+    return data.to(dtype)

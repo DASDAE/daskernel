@@ -174,11 +174,32 @@ class TestRunChain:
         path = tmp_path / "patch.h5"
         patch.io.write(path, "dasdae")
         lazy = dc.spool(path).set_backend(LazyBackend(compute=backend))
-        out = lazy[0].angle().abs().load()
-        expected = dc.spool(path)[0].angle().abs()
+        out = lazy[0].pass_filter(time=(None, 10)).abs().load()
+        expected = dc.spool(path)[0].pass_filter(time=(None, 10)).abs()
         assert isinstance(out.data, torch.Tensor)
         assert_close(out, expected)
         assert backend.cache_info().misses == 1
+
+
+class TestPassFilterPadding:
+    """A zero-phase filter pads as scipy does, compiled or not."""
+
+    @pytest.fixture()
+    def short(self, patch):
+        """The example patch cut to 14 samples of time."""
+        return patch.select(time=(0, 14), samples=True)
+
+    def test_padding_found_when_run(self, short, backend):
+        """Too short to pad a traced filter, it runs eagerly and is not kept."""
+        # Three corners make one first-order section, so scipy pads 12.
+        pipe = dc.Pipeline().pass_filter(time=(None, 10), corners=3)
+        assert_close(pipe(short.set_backend(backend)), pipe(short))
+        assert backend.cache_info().currsize == 0
+
+    def test_too_short_raises(self, short):
+        """Shorter than scipy's padding, it raises as scipy does."""
+        with pytest.raises(ValueError, match="padlen"):
+            short.set_backend("pytorch").pass_filter(time=(None, 10))
 
 
 class TestEntryPoint:
