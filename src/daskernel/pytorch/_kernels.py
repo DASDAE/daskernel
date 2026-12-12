@@ -309,8 +309,6 @@ def _zero_phase(sos, x, width: int, edge):
     `edge` samples of odd extension; to `width`, its ends are repeated, which
     steady states pass through unchanged.
     """
-    msg = "Filter not stable due to sum(a) == 0, i.e., having a pole at z = 1!"
-    _refuse(1 + sos[:, 4] + sos[:, 5] == 0, msg)
     dtype, samples = _dtype(x, sos), x.shape[-1]
     index = torch.arange(samples + 2 * width, device=x.device)
     shift, end = width - edge, samples + width + edge - 1
