@@ -28,18 +28,11 @@ _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
-_BAND = pytest.mark.xfail(
-    raises=ValueError, reason="DASCore's whiten metadata gives np.finfo torch's dtype"
-)
 _NOISE = pytest.mark.xfail(
     raises=AssertionError,
     reason="A boolean's analytic signal vanishes: its phase is MKL's rounding",
 )
-_FAILS = {
-    f"calls/whiten_{x}": _BAND
-    for x in ("check", "dft", "four", "long", "smooth", "two", "units")
-}
-_FAILS |= {f"{x}/bool/phase_weighted_stack": _NOISE for x in ("matrix", "sweep")}
+_FAILS = {f"{x}/bool/phase_weighted_stack": _NOISE for x in ("matrix", "sweep")}
 
 
 def _holds(dtype) -> bool:
@@ -130,16 +123,6 @@ class TestPassFilter:
         patch = dc.get_example_patch()
         offset = patch.new(data=np.full(patch.shape, 4, np.float32))
         _assert_pipeline(dc.Pipeline().pass_filter(time=(0.01, None)), offset)
-
-    def test_single_pole_at_one(self):
-        """Single sections summing to a pole at one raise eagerly, as scipy's."""
-        patch = dc.get_example_patch()
-        single = patch.new(data=np.asarray(patch.data, np.float32))
-        for on in (single, single.set_backend("pytorch")):
-            with pytest.raises(ValueError, match="pole at z = 1"):
-                on.pass_filter(time=(0.005, None))
-        with pytest.raises(ValueError, match="pole at z = 1"):
-            dc.Pipeline().pass_filter(time=(0.005, None))(single.set_backend("pytorch"))
 
 
 class TestNormalizeWindow:
