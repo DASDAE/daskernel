@@ -66,9 +66,9 @@ def _processor(tag: str):
     return getattr(dc.Patch, tag).__processor__
 
 
-def ours(kind, backend: str) -> bool:
-    """Whether a namespace has the kernel of a class of operation."""
-    kernel = kind.kernel_for(backend, backend)
+def ours(kind, backend: str, processor=None) -> bool:
+    """Whether a namespace has the kernel of a class of operation, or of a processor."""
+    kernel = kind.kernel_for(backend, backend, processor=processor)
     return getattr(kernel, "__module__", "").startswith(f"daskernel.{backend}")
 
 
@@ -158,20 +158,23 @@ def _noted(name: str) -> list:
 
 def runs(name: str, backend: str) -> list:
     """Return the noted runs of one of DASCore's calls, of a backend's kernels."""
-    return [x for x in _noted(name) if ours(type(x[0]), backend)]
+    return [x for x in _noted(name) if ours(type(x[0]), backend, x[0])]
 
 
 @functools.cache
-def _harvest() -> dict[str, set[type]]:
-    """Return the operations daskernel has each of DASCore's calls runs."""
+def _harvest() -> dict[str, list]:
+    """Return the processors with daskernel's kernels each of DASCore's calls runs."""
     if not _HAS_SOURCE:
         return {}
-    return {name: {type(x) for x, *_ in _noted(name)} for name in _calls()}
+    return {name: [x for x, *_ in _noted(name)] for name in _calls()}
 
 
 def harvest(backend: str) -> dict[str, set[str]]:
-    """Return the calls which run an operation a backend has, and which ones."""
-    found = {k: {x.name for x in v if ours(x, backend)} for k, v in _harvest().items()}
+    """Return the calls which run a backend's kernels, and of which operations."""
+    found = {
+        k: {x.name for x in v if ours(type(x), backend, x)}
+        for k, v in _harvest().items()
+    }
     return {name: tags for name, tags in found.items() if tags}
 
 
@@ -245,9 +248,7 @@ def check_run(processor, patch, expected, backend: str, holds) -> None:
     pipe = dc.Pipeline(processor)
     assert eager.dtype == pipe(on_backend.drop_data()).dtype
     assert_same(pipe(on_backend), eager, patch)
-    # findiff's orders run on NumPy, uncompiled.
-    if getattr(processor, "order", 2) == 2:
-        assert_compiled(pipe, on_backend)
+    assert_compiled(pipe, on_backend)
 
 
 def assert_compiled(pipe: dc.Pipeline, patch: dc.Patch):

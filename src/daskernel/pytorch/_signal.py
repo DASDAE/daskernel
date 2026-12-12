@@ -109,21 +109,96 @@ def _radians_to_strain(processor, data, *, const=None, factor=None):
     return _with(_with(data, const, operator.mul), factor, operator.mul)
 
 
+# --- Derivatives and integrals
+
+
+def _refuse_bool(data):
+    """Raise the error NumPy raises subtracting booleans, not torch's."""
+    if data.dtype == torch.bool:
+        raise TypeError("numpy boolean subtract, the `-` operator, is not supported")
+
+
+def _gradient(data, spacing, axis: int):
+    """
+    Return NumPy's `gradient`, second order at the ends too, along an axis:
+    by a step, or where uneven by the coordinate's values.
+    """
+    data = data.movedim(axis, 0)
+    if np.ndim(spacing) and np.shape(spacing)[0] < 2:
+        # As NumPy fails, on the spacing of one value.
+        raise IndexError("index 0 is out of bounds for axis 0 with size 0")
+    if data.shape[0] < 3:
+        msg = (
+            "Shape of array too small to calculate a numerical gradient, "
+            "at least (edge_order + 1) elements are required."
+        )
+        raise ValueError(msg)
+    _refuse_bool(data)
+    if np.ndim(spacing):
+        steps = torch.diff(_as_float(_tensor(spacing, data.device)))
+    else:
+        size = (data.shape[0] - 1,)
+        steps = torch.full(size, spacing, dtype=torch.float64, device=data.device)
+    # NumPy takes values evenly spaced as a step: a central difference.
+    even = (data[2:] - data[:-2]) / (2 * steps[0])
+    one, two = (_along(x, 0, data.ndim) for x in (steps[:-1], steps[1:]))
+    uneven = (
+        -two / (one * (one + two)) * data[:-2]
+        + (two - one) / (one * two) * data[1:-1]
+        + one / (two * (one + two)) * data[2:]
+    )
+    inner = torch.where((steps == steps[0]).all(), even, uneven)
+    one, two = steps[0], steps[1]
+    first = (
+        -(2 * one + two) / (one * (one + two)) * data[0]
+        + (one + two) / (one * two) * data[1]
+        - one / (two * (one + two)) * data[2]
+    )
+    one, two = steps[-2], steps[-1]
+    last = (
+        two / (one * (one + two)) * data[-3]
+        - (two + one) / (one * two) * data[-2]
+        + (2 * two + one) / (two * (one + two)) * data[-1]
+    )
+    return torch.cat([first[None], inner, last[None]]).movedim(0, axis)
+
+
+def _second_order(processor) -> bool:
+    """Whether a derivative is NumPy's `gradient`; findiff's orders are declined."""
+    return processor.order == 2
+
+
+@register_kernel("differentiate", "pytorch", accepts=_second_order)
+@register_kernel("velocity_to_strain_rate", "pytorch", accepts=_second_order)
+def _differentiate(processor, data, *, axes=None, spacing=None, step=None):
+    """Return the derivative along the axes, from samples `step` apart."""
+    dtype = _torch(processor.get_dtype(_numpy(data.dtype)))
+    # Integers as float64; booleans fail to subtract, as in NumPy.
+    data = data if data.dtype == torch.bool else data.to(dtype)
+    if step == 1:
+        for axis, dx in zip(axes, spacing, strict=True):
+            data = _gradient(data, dx, axis).to(dtype)
+        return data
+    # One axis, by each subset of samples a step apart.
+    (axis,), (dx,) = axes, spacing
+    moved = data.movedim(axis, 0)
+    out = torch.zeros(moved.shape, dtype=dtype, device=data.device)
+    for start in range(step):
+        part = dx[start::step] if np.ndim(dx) else dx * step
+        out[start::step] = _gradient(moved[start::step], part, 0)
+    return out.movedim(0, axis)
+
+
 @register_kernel("velocity_to_strain_rate_edgeless", "pytorch")
 def _edgeless(processor, data, *, ahead=None, behind=None, gauge_length=None):
     """Return the difference of samples a gauge apart, over the gauge length."""
-    if data.dtype == torch.bool:
-        # The error NumPy raises, not torch's.
-        raise TypeError("numpy boolean subtract, the `-` operator, is not supported")
+    _refuse_bool(data)
     single = _single(data.dtype)
     # Single precision divides in double, as NumPy's.
     gauge = np.float64(gauge_length) if single else gauge_length
     # Integers divide to float64, as NumPy's, by an integer gauge too.
     out = _with(_as_float(data[ahead] - data[behind]), gauge, operator.truediv)
     return out.to(data.dtype) if single else out
-
-
-# --- Integrals
 
 
 def _integral(data, axes, spacing, definite: bool, skip_nan: bool):

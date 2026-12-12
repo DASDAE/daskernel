@@ -29,9 +29,7 @@ _MODULES = {x.__name__ for x in (_filters, _kernels, _signal, _spectral)}
 
 
 def _compiles(step) -> bool:
-    """Whether a step's kernel is daskernel's and traces: findiff's orders don't."""
-    if step.kernel is _signal._differentiate:
-        return step.processor.order == 2
+    """Whether a step's kernel is daskernel's."""
     return getattr(step.kernel, "__module__", None) in _MODULES
 
 

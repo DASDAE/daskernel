@@ -7,7 +7,6 @@ import functools
 import jax.numpy as jnp
 import numpy as np
 from dascore.extensions import register_kernel
-from dascore.utils.array_api import warn_numpy_fallback
 from jax import lax
 
 from daskernel.jax._kernels import _along, _as_float, _kind, _operand
@@ -150,15 +149,15 @@ def _gradient(data, spacing, axis: int):
     return jnp.moveaxis(out, 0, axis)
 
 
-@register_kernel("differentiate", "jax")
-@register_kernel("velocity_to_strain_rate", "jax")
+def _second_order(processor) -> bool:
+    """Whether a derivative is NumPy's `gradient`; findiff's orders are declined."""
+    return processor.order == 2
+
+
+@register_kernel("differentiate", "jax", accepts=_second_order)
+@register_kernel("velocity_to_strain_rate", "jax", accepts=_second_order)
 def _differentiate(processor, data, *, axes=None, spacing=None, step=None):
     """Return the derivative along the axes, from samples `step` apart."""
-    if processor.order != 2:
-        # findiff's stencils: DASCore's NumPy kernel, which does not compile.
-        warn_numpy_fallback(type(processor).name, "jax", skip_dascore=True)
-        plan = {"axes": axes, "spacing": spacing, "step": step}
-        return jnp.asarray(processor.numpy_kernel(np.asarray(data), **plan))
     dtype = processor.get_dtype(np.dtype(data.dtype))
     # Integers as float64; booleans fail to subtract, as in NumPy.
     data = data.astype(dtype) if _kind(data.dtype) in "iu" else data
