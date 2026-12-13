@@ -52,4 +52,16 @@ CALLS = {
     "semblance/time_first": lambda x: x.transpose().experimental.semblance(
         SLOWNESS, 0.05
     ),
+    "template_match": lambda x: x.experimental.template_match(
+        x.select(time=(100, 150), samples=True)
+    ),
+    "template_match/unstacked": lambda x: x.experimental.template_match(
+        x.select(time=(100, 150), samples=True), stack=False
+    ),
+    "template_match/channels": lambda x: x.experimental.template_match(
+        x.select(time=(100, 150), distance=(50, 99), samples=True)
+    ),
+    "template_match/time_first": lambda x: x.transpose().experimental.template_match(
+        x.select(time=(100, 150), samples=True)
+    ),
 }

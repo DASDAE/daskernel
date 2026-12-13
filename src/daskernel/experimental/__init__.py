@@ -16,6 +16,7 @@ from dascore.utils.namespace import PatchNameSpace
 
 from daskernel.experimental._coherence import LocalSimilarity, Semblance
 from daskernel.experimental._spectral import FkRescale, GaugeResponse
+from daskernel.experimental._template import TemplateMatch
 
 
 class ExperimentalNameSpace(PatchNameSpace):
@@ -27,6 +28,7 @@ class ExperimentalNameSpace(PatchNameSpace):
     gauge_response = GaugeResponse.gauge_response
     local_similarity = LocalSimilarity.local_similarity
     semblance = Semblance.semblance
+    template_match = TemplateMatch.template_match
 
 
 __all__ = [
@@ -35,4 +37,5 @@ __all__ = [
     "GaugeResponse",
     "LocalSimilarity",
     "Semblance",
+    "TemplateMatch",
 ]
