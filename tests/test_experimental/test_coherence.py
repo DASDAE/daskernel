@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tracemalloc
+
 import dascore as dc
 import numpy as np
 import pytest
@@ -54,11 +56,11 @@ class TestLocalSimilarity:
         assert mean == pytest.approx(np.sqrt(2 / (np.pi * 101)), rel=0.1)
 
     def test_lag(self):
-        """A moveout of s samples a channel is matched by a max_lag of s."""
+        """A moveout of s samples a channel is matched by max_lag s, to the ends."""
         trace = RNG.normal(size=600)
         patch = _patch(np.stack([trace[100 - 3 * i : 600 - 3 * i] for i in range(20)]))
         found = patch.experimental.local_similarity(51, max_lag=3, samples=True)
-        np.testing.assert_allclose(found.data[:, 28:-28], 1)
+        np.testing.assert_allclose(found.data, 1)
         assert patch.experimental.local_similarity(51, samples=True).data.max() < 0.5
 
     def test_edges(self):
@@ -158,6 +160,22 @@ class TestSemblance:
         out = _patch(data).experimental.semblance(SLOWNESS, 51, samples=True).data
         assert np.isnan(out[:, 500]).all()
         assert np.isfinite(out[:, :400]).all() and np.isfinite(out[:, 600:]).all()
+        # A whole-sample shift reads one sample, not its neighbour too.
+        data = np.ones((2, 7))
+        data[0, 3] = np.nan
+        out = _patch(data).experimental.semblance([0], 1, samples=True)
+        np.testing.assert_array_equal(np.isnan(out.data[0]), np.arange(7) == 3)
+
+    def test_memory(self):
+        """Many channels, in blocks, take less than the input's memory, still exact."""
+        x, t = np.arange(200)[:, None] * 2.0, np.arange(20000) * DT
+        patch = _patch(t - 40 - 0.0015 * (x - 199))
+        tracemalloc.start()
+        out = patch.experimental.semblance([0.0015], 0.05)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < patch.data.nbytes
+        np.testing.assert_allclose(out.data, 1, rtol=0, atol=1e-10)
 
 
 class TestCalls:

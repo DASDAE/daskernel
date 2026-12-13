@@ -11,6 +11,9 @@ from dascore.units import convert_units
 from dascore.utils.window import resolve_window
 from scipy.ndimage import correlate1d
 
+# The most samples a block of channels holds, unless one channel holds more.
+_BLOCK = 2**16
+
 
 def _samples(meta, value, samples: bool, odd: bool = True) -> int:
     """Return a length along time in samples, odd for a centred window."""
@@ -122,8 +125,10 @@ class LocalSimilarity(_Coherence):
         x = self._work(data, axes)
         count, size = len(x), x.shape[-1]
         padded = np.pad(x, [(0, 0)] * (x.ndim - 1) + [(lags, lags)])
-        root = np.sqrt(_window_sum(np.abs(padded) ** 2, window))
-        total = np.zeros(root[..., :size].shape, root.dtype)
+        power = np.abs(padded) ** 2
+        # Where a neighbour, at each lag, is within the data.
+        live = np.pad(np.ones(size, power.dtype), lags)
+        total = np.zeros(power[..., :size].shape, power.dtype)
         near = min(neighbors, count - 1)
         for k in [*range(-near, 0), *range(1, near + 1)]:
             # Channels i, and their neighbours i + k.
@@ -131,10 +136,12 @@ class LocalSimilarity(_Coherence):
             j = slice(max(k, 0), count - max(-k, 0))
             best = np.zeros(total[i].shape, total.dtype)
             for lag in range(2 * lags + 1):
-                other = padded[j, ..., lag : lag + size]
-                cross = np.abs(_window_sum(x[i] * np.conj(other), window))
-                norm = root[i, ..., lags : lags + size] * root[j, ..., lag : lag + size]
-                best = np.maximum(best, _divide(cross, norm))
+                # Each norm sums only the samples the product reads.
+                at = slice(lag, lag + size)
+                mine = _window_sum(power[i, ..., lags : lags + size] * live[at], window)
+                theirs = _window_sum(power[j, ..., at], window)
+                cross = np.abs(_window_sum(x[i] * np.conj(padded[j, ..., at]), window))
+                best = np.maximum(best, _divide(cross, np.sqrt(mine) * np.sqrt(theirs)))
             total[i] += best
         channel = np.arange(count)
         have = np.minimum(channel, near) + np.minimum(count - 1 - channel, near)
@@ -210,21 +217,35 @@ class Semblance(_Coherence):
         return out, {**plan, "window": window, "shifts": shifts}
 
     def numpy_kernel(self, data, *, axes, window, shifts):
-        """Return the semblance of each row of shifts, one at a time."""
-        x = self._work(data, axes)
-        size = x.shape[-1]
-        shape = (len(x), *[1] * (x.ndim - 2), size)
-        real = np.finfo(x.dtype).dtype
-        rows = []
-        for row in shifts:
-            at = (np.arange(size) + row[:, None]).reshape(shape)
-            low = np.floor(at)
-            inside = (at >= 0) & (at <= size - 1)
-            index = np.clip(low, 0, size - 1).astype(np.intp)
-            a = np.take_along_axis(x, index, -1)
-            b = np.take_along_axis(x, np.minimum(index + 1, size - 1), -1)
-            traces = np.where(inside, a + (at - low).astype(real) * (b - a), 0)
-            stack = np.abs(traces.sum(axis=0)) ** 2
-            power = inside.sum(axis=0, dtype=real) * (np.abs(traces) ** 2).sum(axis=0)
-            rows.append(_divide(_window_sum(stack, window), _window_sum(power, window)))
-        return self._done(np.stack(rows), axes, data.dtype)
+        """Return the semblance of each row of shifts, by blocks of channels."""
+        x = np.moveaxis(data, axes, (0, -1))
+        dtype = np.result_type(data.dtype, self.get_dtype(data.dtype))
+        real = np.finfo(dtype).dtype
+        count, size = len(x), x.shape[-1]
+        block = max(1, _BLOCK // x[0].size)
+        shape = (-1, *[1] * (x.ndim - 2), size)
+        out = np.empty((len(shifts), *x.shape[1:]), real)
+        for number, row in enumerate(shifts):
+            # Each channel's whole shift and fraction; a whole one reads one sample.
+            whole = np.floor(row).astype(np.intp)
+            frac = (row - whole).astype(real).reshape(-1, *[1] * (x.ndim - 1))
+            step = np.ceil(row - whole).astype(np.intp)
+            stack, power = np.zeros(x.shape[1:], dtype), np.zeros(x.shape[1:], real)
+            live = np.zeros(size, real)
+            for start in range(0, count, block):
+                rows = slice(start, start + block)
+                first = np.arange(size) + whole[rows, None]
+                last = first + step[rows, None]
+                inside = (first >= 0) & (last < size)
+                a, b = (
+                    np.take_along_axis(x[rows], z.reshape(shape), -1)
+                    for z in np.clip([first, last], 0, size - 1)
+                )
+                a, b = a.astype(dtype, copy=False), b.astype(dtype, copy=False)
+                traces = np.where(inside.reshape(shape), a + frac[rows] * (b - a), 0)
+                stack += traces.sum(axis=0)
+                power += (np.abs(traces) ** 2).sum(axis=0)
+                live += inside.sum(axis=0)
+            top = _window_sum(np.abs(stack) ** 2, window)
+            out[number] = _divide(top, _window_sum(live * power, window))
+        return self._done(out, axes, data.dtype)
