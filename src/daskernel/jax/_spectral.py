@@ -5,9 +5,20 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 from dascore.extensions import register_kernel
+from dascore.utils import signal
+from dascore.utils.tiles import get_tile_plan
 from jax import lax
 
-from daskernel.jax._kernels import _as_float, _dft, _fft_input, _idft, _operand, _real
+from daskernel.jax._filters import _refuse_unfinite
+from daskernel.jax._kernels import (
+    _along,
+    _as_float,
+    _dft,
+    _fft_input,
+    _idft,
+    _operand,
+    _real,
+)
 from daskernel.jax._signal import _analytic
 
 
@@ -147,3 +158,138 @@ def _dispersion_phase_shift(
     velocities = jnp.asarray(processor.phase_velocities, np.float64)
     out = jnp.moveaxis(lax.map(velocity, velocities), 0, -2) / spectra.shape[0]
     return out.astype(dtype)
+
+
+def _centre_phase(cycles, sizes, steps, dtype):
+    """Return the factor which scales spectra and refers their phase to the centre."""
+    ndim = len(sizes)
+    factor = np.prod(steps).astype(dtype)
+    for axis, per_sample, size in zip(range(-ndim, 0), cycles, sizes):
+        phase = jnp.exp(2j * np.pi * per_sample * (size // 2)).astype(dtype)
+        factor = factor * _along(phase, axis, ndim)
+    return factor
+
+
+def _tiles(data, axes, size, stride):
+    """
+    Return the tiles `TileApply` cuts, zeros past the data: the windowed axes
+    last, as tile counts, then their samples.
+    """
+    plan = get_tile_plan(tuple(data.shape[x] for x in axes), size, stride)
+    batch = data.ndim - len(axes)
+    data = jnp.moveaxis(data, axes, range(batch, data.ndim))
+    for axis, n, z, st, m, g in zip(
+        range(batch, data.ndim), plan.shape, size, stride, plan.margin, plan.grid
+    ):
+        index = np.arange(g)[:, None] * st - m + np.arange(z)
+        index = np.where((index >= 0) & (index < n), index, n)
+        data = jnp.take(data, index, axis=axis, mode="fill", fill_value=0)
+        data = jnp.moveaxis(data, axis + 1, -1)
+    return data
+
+
+def _linear_detrend(data, axis: int):
+    """Return data less their least-squares line along an axis, as scipy's."""
+    n = data.shape[axis]
+    dx = np.arange(n) - (n - 1) / 2
+    # One sample: no slope, and scipy leaves zero.
+    weights = (dx / (dx @ dx or 1)).astype(np.finfo(data.dtype).dtype)
+    slope = jnp.sum(data * _along(weights, axis, data.ndim), axis, keepdims=True)
+    mean = jnp.mean(data, axis, keepdims=True)
+    return data - mean - slope * _along(dx.astype(weights.dtype), axis, data.ndim)
+
+
+@register_kernel("stft", "jax")
+def _stft(
+    processor,
+    data,
+    *,
+    axes=None,
+    cycles=None,
+    nffts=None,
+    real=None,
+    size=None,
+    steps=None,
+    stride=None,
+):
+    """Return each window's spectrum, its phase referred to its centre."""
+    dtype = np.dtype(data.dtype)
+    # scipy's detrend makes double of all but single and double.
+    if processor.detrend and dtype.char not in "fdFD":
+        dtype = np.dtype(np.float64)
+    out = np.result_type(dtype, np.complex64)
+    data = data.astype(np.finfo(out).dtype if real else out)
+    tiles = _tiles(data, axes, size, stride)
+    tail = tuple(range(-len(axes), 0))
+    if processor.detrend:
+        _refuse_unfinite(data)
+        for axis in tail:
+            tiles = _linear_detrend(tiles, axis)
+    window = signal.get_window_nd(processor.taper_window, size)
+    tiles = tiles * window.astype(np.finfo(out).dtype)
+    spectra = (jnp.fft.rfftn if real else jnp.fft.fftn)(tiles, s=nffts, axes=tail)
+    if centred := (tail[:-1] if real else tail):
+        spectra = jnp.fft.fftshift(spectra, axes=centred)
+    spectra = spectra * _centre_phase(cycles, size, steps, out)
+    # The frequencies where the windowed axes were, the tile counts last.
+    ndim = data.ndim
+    found = range(ndim - len(axes), ndim + len(axes))
+    return jnp.moveaxis(spectra, found, (*range(ndim, ndim + len(axes)), *axes))
+
+
+def _reassemble(stack, offset_axes, shape, size, starts, tile_axes, weights):
+    """Return DASCore's `reassemble`: tiles under the weights, added at their starts."""
+    ndim = len(tile_axes)
+    stack = jnp.moveaxis(stack, (*tile_axes, *offset_axes), range(2 * ndim))
+    batch = stack.shape[2 * ndim :]
+    weights = jnp.asarray(weights).astype(np.finfo(stack.dtype).dtype)
+    stack = stack * jnp.reshape(weights, (*size, *(1,) * len(batch)))
+    # Each sample's flat index in the output; those outside it, to a spare.
+    count = int(np.prod(shape))
+    index, inside = 0, True
+    for axis, (start, z, n) in enumerate(zip(starts, size, shape)):
+        place = jnp.asarray(start)[:, None] + np.arange(z)
+        form = [1] * 2 * ndim
+        form[axis], form[ndim + axis] = -1, z
+        index = index * n + jnp.reshape(place, form)
+        inside = inside & jnp.reshape((place >= 0) & (place < n), form)
+    index = jnp.broadcast_to(jnp.where(inside, index, count), stack.shape[: 2 * ndim])
+    out = jnp.zeros((count + 1, *batch), stack.dtype)
+    out = out.at[jnp.ravel(index)].add(jnp.reshape(stack, (-1, *batch)))
+    out = jnp.reshape(out[:count], (*shape, *batch))
+    return jnp.moveaxis(out, range(ndim), tile_axes)
+
+
+@register_kernel("istft", "jax")
+def _istft(
+    processor,
+    data,
+    *,
+    centres=None,
+    cycles=None,
+    nffts=None,
+    offset_axes=None,
+    real=None,
+    shape=None,
+    size=None,
+    sizes=None,
+    starts=None,
+    steps=None,
+    strides=None,
+    swap=None,
+    tile_axes=None,
+    weights=None,
+):
+    """Return each window's inverse, blended back under the dual taper."""
+    tail = tuple(range(-len(centres), 0))
+    spectra = jnp.moveaxis(data, centres, tail)
+    spectra = jnp.moveaxis(spectra, (*swap, *tail), (*tail, *swap))
+    spectra = spectra / _centre_phase(cycles, sizes, steps, spectra.dtype)
+    if centred := (tail[:-1] if real else tail):
+        spectra = jnp.fft.ifftshift(spectra, axes=centred)
+    inverse = jnp.fft.irfftn if real else jnp.fft.ifftn
+    stack = inverse(spectra, s=nffts, axes=tail)
+    # Zero padded past the window, which is its first samples.
+    stack = stack[(..., *(slice(0, x) for x in sizes))]
+    tiles = (offset_axes, shape, size, starts, tile_axes, weights)
+    return _reassemble(stack, *tiles)
