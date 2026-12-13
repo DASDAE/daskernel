@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import dascore as dc
+import numpy as np
 
 # The example patch, as strain.
 PATCH = dc.get_example_patch().update_attrs(data_type="strain")
+# Slownesses in s/m, either way along the fibre.
+SLOWNESS = np.linspace(-0.002, 0.002, 9)
 
 CALLS = {
     "fk_rescale": lambda x: x.experimental.fk_rescale(),
@@ -24,5 +27,29 @@ CALLS = {
     ),
     "gauge_response/time_first": lambda x: x.transpose().experimental.gauge_response(
         10
+    ),
+    "local_similarity": lambda x: x.experimental.local_similarity(0.05),
+    "local_similarity/samples": lambda x: x.experimental.local_similarity(
+        11, samples=True
+    ),
+    "local_similarity/neighbors": lambda x: x.experimental.local_similarity(
+        0.05, neighbors=2
+    ),
+    "local_similarity/max_lag": lambda x: x.experimental.local_similarity(
+        0.05, max_lag=0.02
+    ),
+    "local_similarity/quantity": lambda x: x.experimental.local_similarity(
+        dc.get_quantity("50 ms"), max_lag=dc.get_quantity("20 ms")
+    ),
+    "local_similarity/time_first": lambda x: (
+        x.transpose().experimental.local_similarity(0.05)
+    ),
+    "semblance": lambda x: x.experimental.semblance(SLOWNESS, 0.05),
+    "semblance/samples": lambda x: x.experimental.semblance(SLOWNESS, 11, samples=True),
+    "semblance/quantity": lambda x: x.experimental.semblance(
+        SLOWNESS * 1000 * dc.get_quantity("s/km"), dc.get_quantity("50 ms")
+    ),
+    "semblance/time_first": lambda x: x.transpose().experimental.semblance(
+        SLOWNESS, 0.05
     ),
 }
