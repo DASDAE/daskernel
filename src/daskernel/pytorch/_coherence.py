@@ -8,7 +8,12 @@ from dascore.extensions import register_kernel
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.nn import functional
 
-from daskernel.experimental._coherence import LocalSimilarity, Semblance
+from daskernel.experimental._coherence import (
+    LocalSimilarity,
+    LocalSlowness,
+    Semblance,
+    _add_shifted,
+)
 from daskernel.pytorch._kernels import _numpy, _tensor, _torch
 from daskernel.pytorch._spectral import _CHUNK, _mapped
 
@@ -37,6 +42,8 @@ def _work(processor, data, axes):
 
 def _unrolled(step) -> bool:
     """Whether a step's loops unroll, traced, into sums inductor holds at once."""
+    if isinstance(step.processor, LocalSlowness):
+        return True
     if not isinstance(step.processor, LocalSimilarity):
         return False
     return bool(step.plan["lags"] or step.plan["neighbors"] > 1)
@@ -113,5 +120,49 @@ def _semblance(processor, data, *, axes=None, shifts=None, window=None):
         return _divide(top, _window_sum(live[:, 0].to(real) * power.sum(1), window))
 
     out = _mapped(scan, _tensor(shifts, x.device), block * per)
+    dtype = _torch(processor.get_dtype(_numpy(data.dtype)))
+    return out.movedim((0, -1), axes).to(dtype)
+
+
+@register_kernel(LocalSlowness, "pytorch")
+def _local_slowness(
+    processor,
+    data,
+    *,
+    axes=None,
+    semblance=None,
+    shifts=None,
+    slowness=None,
+    window=None,
+):
+    """Return each sample's slowness of greatest semblance, or that semblance."""
+    x = _work(processor, data, axes)
+    real = _torch(np.finfo(_numpy(x.dtype)).dtype)
+    count, near = len(x), len(shifts[0]) // 2
+    best = x.new_full(x.shape, -torch.inf, dtype=real)
+    found = torch.zeros_like(best)
+    # As the reference's: semblances alike but for roundoff differ by less.
+    tolerance = 8 * (len(shifts[0]) + window) * torch.finfo(real).eps
+    block = max(1, _CHUNK // max(1, x[0].numel()))
+    for start in range(0, count, block):
+        stop = min(start + block, count)
+        rows, shape = slice(start, stop), x[start:stop].shape
+        # Shifts read on the host, as never traced; see `_unrolled`.
+        for value, row in zip(slowness, shifts):
+            stack, power = x.new_zeros(shape), x.new_zeros(shape, dtype=real)
+            live = x.new_zeros((shape[0], *[1] * (x.ndim - 2), shape[-1]), dtype=real)
+            for k, shift in zip(range(-near, near + 1), row):
+                # The block's channels i with a neighbour i + k.
+                first = max(start, -k)
+                last = max(first, min(stop, count - k))
+                i = slice(first - start, last - start)
+                sums = (stack[i], power[i], live[i])
+                _add_shifted(sums, x[first + k : last + k], shift)
+            top = _window_sum(stack.abs() ** 2, window)
+            now = _divide(top, _window_sum(live * power, window))
+            better = now > best[rows] + tolerance
+            found[rows] = torch.where(better, float(value), found[rows])
+            best[rows] = torch.where(better | now.isnan(), now, best[rows])
+    out = best if semblance else found.masked_fill_(best.isnan(), torch.nan)
     dtype = _torch(processor.get_dtype(_numpy(data.dtype)))
     return out.movedim((0, -1), axes).to(dtype)

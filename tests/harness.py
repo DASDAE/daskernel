@@ -197,15 +197,15 @@ def _largest(*patches) -> float:
     return float(values[np.isfinite(values)].max(initial=0)) or 1.0
 
 
-def assert_same(actual, expected, given):
+def assert_same(actual, expected, given, atol=None):
     """
     Assert two patches hold the same dims, dtype, and values to precision.
 
     The precision is relative to the largest value of the result or of the
     patch it was computed from, since one is near zero where the other is
-    not, as after a detrend. Where NumPy's values are infinite or NaN, so
-    must the others be, though not alike: which an FFT makes of an infinity
-    depends on its algorithm.
+    not, as after a detrend, unless `atol` is given. Where NumPy's values are
+    infinite or NaN, so must the others be, though not alike: which an FFT
+    makes of an infinity depends on its algorithm.
     """
     assert actual.dims == expected.dims
     got, want = np.asarray(actual.data), np.asarray(expected.data)
@@ -223,7 +223,46 @@ def assert_same(actual, expected, given):
         bits = min(bits, 32)
     tolerance = _TOLERANCE[bits]
     scale = _largest(expected, given)
-    np.testing.assert_allclose(got, want, rtol=tolerance, atol=tolerance * scale)
+    atol = tolerance * scale if atol is None else atol
+    np.testing.assert_allclose(got, want, rtol=tolerance, atol=atol)
+
+
+def assert_picks(actual, expected, given, processor):
+    """
+    Assert two runs of `local_slowness` agree but at near-ties: picks may
+    differ where NumPy's semblances of both are within the tie tolerance and
+    twice the harness's, as semblances within the harness's of NumPy's pick.
+    """
+    if processor.semblance:
+        assert_same(actual, expected, given)
+        return
+    plan = processor.get_metadata(given.drop_data())[1]
+    grid, data = plan["slowness"], np.asarray(given.data)
+    # NumPy's semblance of each slowness alone.
+    rows = [
+        plan | {"shifts": plan["shifts"][[x]], "slowness": grid[[x]], "semblance": True}
+        for x in range(len(grid))
+    ]
+    with np.errstate(invalid="ignore"):
+        semblance = np.stack([processor.numpy_kernel(data, **x) for x in rows])
+
+    def at(patch):
+        """Return a run's picks as NumPy's semblance of each."""
+        picks = np.asarray(patch.data)
+        which = picks == grid.astype(picks.dtype).reshape(-1, *[1] * picks.ndim)
+        assert (which.any(0) | np.isnan(picks)).all()
+        found = np.take_along_axis(semblance, which.argmax(0)[None], 0)[0]
+        return patch.new(
+            data=np.where(np.isnan(picks), np.nan, found).astype(picks.dtype)
+        )
+
+    real = np.finfo(np.asarray(expected.data).dtype)
+    tie = 8 * (plan["shifts"].shape[1] + plan["window"]) * real.eps
+    assert_same(at(actual), at(expected), given, tie + 2 * _TOLERANCE[real.bits])
+
+
+# How runs of an operation are compared, if not by `assert_same`.
+_COMPARE = {"local_slowness": assert_picks}
 
 
 def _numpy_run(processor, patch):
@@ -255,12 +294,14 @@ def check_run(processor, patch, expected, backend: str, holds, compiles=None) ->
         with pytest.raises(type(expected)):
             processor(on_backend)
         return
+    same = _COMPARE.get(processor.name)
+    same = functools.partial(same, processor=processor) if same else assert_same
     eager = processor(on_backend)
-    assert_same(eager, expected, patch)
+    same(eager, expected, patch)
     # As the metadata of the patch on the backend state it.
     pipe = dc.Pipeline(processor)
     assert eager.dtype == pipe(on_backend.drop_data()).dtype
-    assert_same(pipe(on_backend), eager, patch)
+    same(pipe(on_backend), eager, patch)
     assert_compiled(pipe, on_backend, compiles is None or compiles(processor, patch))
 
 

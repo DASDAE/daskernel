@@ -60,8 +60,9 @@ def _slowness(meta, value):
 
 def _add_shifted(sums, x, shift):
     """
-    Add x read `shift` samples later, linearly interpolated, its power and
-    one, to (stack, power, live) where both samples read are in the data.
+    Add x, NumPy's or torch's in the stack's dtype, read `shift` samples
+    later, linearly interpolated, its power and one, to (stack, power, live)
+    where both samples read are in the data.
     """
     stack, power, live = sums
     size, whole = x.shape[-1], math.floor(shift)
@@ -70,13 +71,10 @@ def _add_shifted(sums, x, shift):
     step = math.ceil(frac)
     start = max(-whole, 0)
     stop = max(min(size, size - whole - step), start)
-    a, b = (
-        x[..., start + whole + i : stop + whole + i].astype(stack.dtype, copy=False)
-        for i in (0, step)
-    )
+    a, b = (x[..., start + whole + i : stop + whole + i] for i in (0, step))
     trace = a + frac * (b - a)
     stack[..., start:stop] += trace
-    power[..., start:stop] += np.abs(trace) ** 2
+    power[..., start:stop] += abs(trace) ** 2
     live[..., start:stop] += 1
 
 
@@ -262,8 +260,9 @@ class Semblance(_Coherence):
         for number, row in enumerate(shifts):
             stack, power = np.zeros(x[0].shape, dtype), np.zeros(x[0].shape, real)
             live = np.zeros(x.shape[-1], real)
+            sums = (stack, power, live)
             for channel, shift in zip(x, row):
-                _add_shifted((stack, power, live), channel, shift)
+                _add_shifted(sums, channel.astype(dtype, copy=False), shift)
             out[number] = _semblance(stack, power, live, window)
         return self._done(out, axes, data.dtype)
 
@@ -355,7 +354,7 @@ class LocalSlowness(_Coherence):
         # Each semblance is within (3M + 2W + 5) eps of its value, for M
         # channels and a window of W, so two alike but for that differ by less.
         tolerance = 8 * (len(shifts[0]) + window) * np.finfo(real).eps
-        block = max(1, _BLOCK // x[0].size)
+        block = max(1, _BLOCK // max(1, x[0].size))
         for start in range(0, count, block):
             stop = min(start + block, count)
             rows, shape = slice(start, stop), x[start:stop].shape
@@ -367,8 +366,8 @@ class LocalSlowness(_Coherence):
                     first = max(start, -k)
                     last = max(first, min(stop, count - k))
                     i = slice(first - start, last - start)
-                    sums = (stack[i], power[i], live[i])
-                    _add_shifted(sums, x[first + k : last + k], shift)
+                    y = x[first + k : last + k].astype(dtype, copy=False)
+                    _add_shifted((stack[i], power[i], live[i]), y, shift)
                 now = _semblance(stack, power, live, window)
                 better = now > best[rows] + tolerance
                 np.copyto(found[rows], value, where=better)

@@ -12,7 +12,7 @@ import pytest
 import torch
 from torch._inductor.utils import run_and_get_code
 
-from daskernel.experimental import LocalSimilarity, Semblance
+from daskernel.experimental import LocalSimilarity, LocalSlowness, Semblance
 from daskernel.pytorch import _coherence
 from tests.harness import (
     NEEDS_SOURCE,
@@ -36,6 +36,7 @@ _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
 _TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
+_TAGS |= {"local_slowness"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
 _NOISE = pytest.mark.xfail(
@@ -49,7 +50,12 @@ _FAILS["calls/istft_bad_detrended"] = pytest.mark.xfail(
 
 
 def _compiles(processor, patch) -> bool:
-    """Whether pytorch compiles: local similarity only of one neighbour, unlagged."""
+    """
+    Whether pytorch compiles: local slowness never, local similarity only of
+    one neighbour, unlagged.
+    """
+    if isinstance(processor, LocalSlowness):
+        return False
     if not isinstance(processor, LocalSimilarity):
         return True
     plan = processor.get_metadata(patch.drop_data())[1]
@@ -358,6 +364,22 @@ class TestLocalSimilarity:
         misses = patch.backend.cache_info().misses
         assert_same(pipe(patch), pipe(EDGES), EDGES)
         assert patch.backend.cache_info().misses == misses
+
+
+class TestLocalSlowness:
+    """Local slowness in bounded memory, ties broken as NumPy's."""
+
+    def test_blocks(self, monkeypatch):
+        """Blocks of three of the eight channels."""
+        monkeypatch.setattr(_coherence, "_CHUNK", 3 * EDGES.shape[1])
+        slowness = LocalSlowness(slowness=[-0.02, 0, 0.005], window=5, samples=True)
+        assert_same(slowness(EDGES.set_backend("pytorch")), slowness(EDGES), EDGES)
+
+    def test_flat(self):
+        """Flat data fit every slowness alike, to roundoff: the one nearest zero."""
+        flat = EDGES.new(data=np.full(EDGES.shape, 0.1))
+        call = LocalSlowness(slowness=[-0.003, 0.001, 0.002], window=5, samples=True)
+        assert_same(call(flat.set_backend("pytorch")), call(flat), flat)
 
 
 class TestWhiten:
