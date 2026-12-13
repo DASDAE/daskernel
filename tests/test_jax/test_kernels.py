@@ -372,8 +372,9 @@ class TestLocalSlowness:
         assert size(slowness=grid, neighbors=10, samples=True) <= 1.2 * least
         assert least < np.asarray(patch.data).nbytes
 
-    def test_flat(self):
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_flat(self, dtype):
         """Flat data fit every slowness alike, to roundoff: the one nearest zero."""
-        flat = EDGES.new(data=np.full(EDGES.shape, 0.1))
+        flat = EDGES.new(data=np.full(EDGES.shape, 0.1, dtype))
         call = LocalSlowness(slowness=[-0.003, 0.001, 0.002], window=5, samples=True)
         _assert_pipeline(dc.Pipeline(call), flat)

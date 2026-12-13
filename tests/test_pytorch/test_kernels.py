@@ -375,9 +375,10 @@ class TestLocalSlowness:
         slowness = LocalSlowness(slowness=[-0.02, 0, 0.005], window=5, samples=True)
         assert_same(slowness(EDGES.set_backend("pytorch")), slowness(EDGES), EDGES)
 
-    def test_flat(self):
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_flat(self, dtype):
         """Flat data fit every slowness alike, to roundoff: the one nearest zero."""
-        flat = EDGES.new(data=np.full(EDGES.shape, 0.1))
+        flat = EDGES.new(data=np.full(EDGES.shape, 0.1, dtype))
         call = LocalSlowness(slowness=[-0.003, 0.001, 0.002], window=5, samples=True)
         assert_same(call(flat.set_backend("pytorch")), call(flat), flat)
 

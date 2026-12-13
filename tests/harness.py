@@ -233,11 +233,17 @@ def assert_picks(actual, expected, given, processor):
     differ where NumPy's semblances of both are within the tie tolerance and
     twice the harness's, as semblances within the harness's of NumPy's pick.
     """
+    real = np.finfo(np.asarray(expected.data).dtype)
     if processor.semblance:
-        assert_same(actual, expected, given)
+        # Semblance is at most one: precise relative to that, not the data.
+        assert_same(actual, expected, given, _TOLERANCE[real.bits])
         return
     plan = processor.get_metadata(given.drop_data())[1]
     grid, data = plan["slowness"], np.asarray(given.data)
+    # Each pick names one slowness, and is NaN where NumPy's is.
+    assert len(np.unique(grid.astype(real.dtype))) == len(grid)
+    nan = [np.isnan(np.asarray(x.data)) for x in (actual, expected)]
+    np.testing.assert_array_equal(*nan)
     # NumPy's semblance of each slowness alone.
     rows = [
         plan | {"shifts": plan["shifts"][[x]], "slowness": grid[[x]], "semblance": True}
@@ -256,7 +262,6 @@ def assert_picks(actual, expected, given, processor):
             data=np.where(np.isnan(picks), np.nan, found).astype(picks.dtype)
         )
 
-    real = np.finfo(np.asarray(expected.data).dtype)
     tie = 8 * (plan["shifts"].shape[1] + plan["window"]) * real.eps
     assert_same(at(actual), at(expected), given, tie + 2 * _TOLERANCE[real.bits])
 
