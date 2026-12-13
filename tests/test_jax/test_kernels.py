@@ -110,6 +110,18 @@ class TestPipelines:
         _assert_pipeline(_CHAINS[name], patch)
 
 
+class TestStft:
+    """Short-time transforms agree with NumPy's where the fit is delicate."""
+
+    def test_two_sample_detrend(self):
+        """A line detrended in two-sample windows leaves nothing."""
+        patch = dc.get_example_patch()
+        line = np.broadcast_to(np.arange(patch.shape[1], dtype=float), patch.shape)
+        ramp = patch.new(data=line.copy()).set_backend("jax")
+        out = ramp.stft(time=2, samples=True, detrend=True, taper_window="boxcar")
+        assert np.allclose(np.asarray(out.data), 0, atol=1e-9)
+
+
 class TestPassFilter:
     """Filtering single precision data agrees with NumPy's."""
 

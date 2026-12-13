@@ -193,7 +193,7 @@ def _linear_detrend(data, axis: int):
     n = data.shape[axis]
     dx = np.arange(n) - (n - 1) / 2
     # One sample: no slope, and scipy leaves zero.
-    weights = (dx / max(dx @ dx, 1)).astype(np.finfo(data.dtype).dtype)
+    weights = (dx / (dx @ dx or 1)).astype(np.finfo(data.dtype).dtype)
     slope = jnp.sum(data * _along(weights, axis, data.ndim), axis, keepdims=True)
     mean = jnp.mean(data, axis, keepdims=True)
     return data - mean - slope * _along(dx.astype(weights.dtype), axis, data.ndim)

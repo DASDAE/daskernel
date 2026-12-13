@@ -223,7 +223,7 @@ def _linear_detrend(data, axis: int):
     n = data.shape[axis]
     dx = np.arange(n) - (n - 1) / 2
     # One sample: no slope, and scipy leaves zero.
-    weights = dx / max(dx @ dx, 1)
+    weights = dx / (dx @ dx or 1)
     real = np.finfo(_numpy(data.dtype)).dtype
     weights, dx = (
         _along(_tensor(x.astype(real), data.device), axis, data.ndim)
