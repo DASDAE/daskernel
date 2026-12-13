@@ -11,6 +11,11 @@ PATCH = dc.get_example_patch().update_attrs(data_type="strain")
 SLOWNESS = np.linspace(-0.002, 0.002, 9)
 # Fewer, for the costlier local slant stacks.
 FEW = SLOWNESS[::2]
+# Eight channels of it with a NaN, an infinity, a dead channel and silence.
+_DATA = np.array(PATCH.data[:8, :300])
+_DATA[2] = _DATA[:, 100:150] = 0
+_DATA[5, 200], _DATA[6, 250] = np.nan, np.inf
+EDGES = PATCH.isel(distance=slice(0, 8), time=slice(0, 300)).new(data=_DATA)
 
 CALLS = {
     "fk_rescale": lambda x: x.experimental.fk_rescale(),
@@ -78,5 +83,27 @@ CALLS = {
     ),
     "template_match/time_first": lambda x: x.transpose().experimental.template_match(
         x.select(time=(100, 150), samples=True)
+    ),
+}
+
+# Calls of the coherence operations on `EDGES`, past its end channels.
+EDGE_CALLS = {
+    "local_similarity": lambda x: x.experimental.local_similarity(
+        5, neighbors=9, max_lag=2, samples=True
+    ),
+    # Whole and fractional shifts, some past the data.
+    "semblance": lambda x: x.experimental.semblance(
+        [-0.02, -0.008, 0, 0.005, 0.02], 5, samples=True
+    ),
+    # Another dimension, and time first.
+    "local_similarity/extra_dim": lambda x: (
+        x.append_dims(shot=2)
+        .transpose("time", "shot", "distance")
+        .experimental.local_similarity(3, max_lag=1, samples=True)
+    ),
+    "semblance/extra_dim": lambda x: (
+        x.append_dims(shot=2)
+        .transpose("time", "shot", "distance")
+        .experimental.semblance([0.005], 3, samples=True)
     ),
 }

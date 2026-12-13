@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 import torch
 
+from daskernel.experimental import Semblance
+from daskernel.pytorch import _coherence
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
@@ -17,6 +19,7 @@ from tests.harness import (
     harvest,
     runs,
 )
+from tests.test_experimental.calls import EDGES
 
 # The operations daskernel.pytorch has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
@@ -28,7 +31,7 @@ _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
-_TAGS |= {"fk_rescale", "gauge_response"}
+_TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
 _NOISE = pytest.mark.xfail(
@@ -301,6 +304,16 @@ class TestTauP:
         coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
         patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
         _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
+
+
+class TestSemblance:
+    """Eagerly, by blocks of channels, as NumPy's."""
+
+    def test_blocks(self, monkeypatch):
+        """Blocks of three of the eight channels."""
+        monkeypatch.setattr(_coherence, "_CHUNK", 3 * EDGES.shape[1])
+        semblance = Semblance(slowness=[-0.02, 0, 0.005], window=5, samples=True)
+        _assert_pipeline(dc.Pipeline(semblance), EDGES)
 
 
 class TestWhiten:

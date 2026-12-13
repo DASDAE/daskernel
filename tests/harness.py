@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import ParameterError
 
-from tests.test_experimental.calls import CALLS, PATCH
+from tests.test_experimental.calls import CALLS, EDGE_CALLS, EDGES, PATCH
 
 # The backends of daskernel's namespaces.
 BACKENDS = ("jax", "pytorch")
@@ -118,6 +118,10 @@ def _calls() -> dict:
         strain = PATCH.new(data=sweep["_as_dtype"](np.asarray(PATCH.data), dtype))
         for name, call in CALLS.items():
             calls[f"experimental/{dtype}/{name}"] = functools.partial(call, strain)
+    for dtype in ("float32", "float64"):
+        edges = EDGES.new(data=np.asarray(EDGES.data, dtype))
+        for name, call in EDGE_CALLS.items():
+            calls[f"edges/{dtype}/{name}"] = functools.partial(call, edges)
     return calls
 
 
