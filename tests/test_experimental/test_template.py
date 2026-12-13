@@ -74,12 +74,13 @@ class TestTemplateMatch:
         assert not _match(_patch(NOISE), _cut(constant, 10), stack=False).data.any()
 
     def test_flat_stretch(self):
-        """Windows in a flat stretch of varying data score 0; the rest do not."""
+        """Windows in a flat stretch, even after a loud one, score 0; others not."""
         data = NOISE.copy()
-        data[:, 100:200] = 0.3
+        data[:, 60:120] *= 1e6
+        data[:, 120:220] = 3.0
         out = _match(_patch(data), _cut(_patch(NOISE), 10), stack=False).data
-        assert not out[:, 100 : 200 - M + 1].any()
-        assert out[:, :100].all()
+        assert not out[:, 120 : 220 - M + 1].any()
+        assert out[:, :120].all()
 
     @pytest.mark.parametrize("value", [np.nan, np.inf])
     def test_not_finite(self, value):
@@ -115,6 +116,14 @@ class TestTemplateMatch:
         out = patch.experimental.template_match(template, stack=False)
         one = patch.experimental.template_match(template.select(distance=(250, 250)))
         np.testing.assert_allclose(out.select(distance=(250, 250)).data, one.data)
+
+    @pytest.mark.parametrize("distance", [[3.0, 2.0, 1.0], [0.0, 3.2, 1.1]])
+    def test_distance_order(self, distance):
+        """Data distances in any order are matched by value."""
+        distance, rows = np.array(distance), [2, 0]
+        patch = _patch(NOISE[:3], distance=distance)
+        out = _match(patch, _patch(NOISE[rows, 10 : 10 + M], 0, distance[rows]))
+        np.testing.assert_allclose(out.data[0, 10], 1, atol=1e-10)
 
     def test_attrs(self):
         """Scores are correlations, without units; coordinates keep theirs."""
@@ -155,12 +164,38 @@ class TestTemplateMatch:
         assert out.dtype == np.dtype(result)
         np.testing.assert_allclose(out.data, expected.data, atol=1e-5)
 
-    def test_offset(self):
+    @pytest.mark.parametrize(("dtype", "offset"), [("float32", 1e3), ("float64", 1e7)])
+    def test_offset(self, dtype, offset):
         """An offset changes no score, in single precision too."""
-        patch, offset = _patch(NOISE), _patch((NOISE + 1000).astype(np.float32))
+        patch, offset = _patch(NOISE), _patch((NOISE + offset).astype(dtype))
         out = _match(offset, _cut(offset, 10), stack=False)
         expected = _match(patch, _cut(patch, 10), stack=False)
         np.testing.assert_allclose(out.data, expected.data, atol=1e-3)
+
+    def test_local_offset(self):
+        """A small change on a local offset is still a change."""
+        data = _patch(np.array([[0, 0, 100, 100.001, 0, 0]], np.float32))
+        out = _match(data, _patch(np.array([[0.0, 1.0]])), stack=False)
+        np.testing.assert_allclose(out.data[0], [0, 1, 1, -1, 0], atol=1e-6)
+
+    @pytest.mark.parametrize(("dtype", "scale"), [("float32", 1e12), ("float64", 1e80)])
+    def test_huge(self, dtype, scale):
+        """Huge values match themselves."""
+        patch = _patch((NOISE * scale).astype(dtype))
+        out = _match(patch, _cut(patch, 100), stack=False)
+        np.testing.assert_allclose(out.data[:, 100], 1, atol=1e-6)
+
+    def test_loud_then_quiet(self):
+        """Quiet windows after a long loud stretch score as Pearson's do."""
+        values = np.random.default_rng(3).standard_normal(100_000)
+        values[:50_000] *= 1e6
+        patch = _patch(values[None].astype(np.float32))
+        values = patch.data[0].astype(np.float64)
+        out = _match(patch, _cut(patch, 80_000), stack=False).data[0]
+        lags = np.r_[49_900:50_200, 50_200 : len(out) : 149]
+        wave = values[80_000 : 80_000 + M]
+        expected = [np.corrcoef(values[x : x + M], wave)[0, 1] for x in lags]
+        np.testing.assert_allclose(out[lags], expected, atol=1e-5)
 
     @pytest.mark.parametrize(
         ("call", "match"),

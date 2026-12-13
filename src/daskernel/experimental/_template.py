@@ -8,7 +8,6 @@ import dascore as dc
 import numpy as np
 import scipy.fft as sft
 from dascore.exceptions import ParameterError
-from scipy.ndimage import correlate1d
 
 # The most samples a block of channels holds, unless one channel holds more.
 _BLOCK = 2**16
@@ -21,22 +20,41 @@ def _like(coord, like):
 
 
 def _channels(coord, template) -> np.ndarray:
-    """Return the index of each of the template's distances in the data's."""
-    wanted = _like(template, coord).values
-    try:
-        index = np.atleast_1d(coord.get_next_index(wanted))
-    except ValueError:
-        index = None
-    if index is None or not np.isclose(coord.values[index], wanted, 1e-9, 0).all():
+    """Return the index of the data's distance nearest each of the template's."""
+    values, wanted = coord.values, _like(template, coord).values
+    order = np.argsort(values)
+    found = np.searchsorted(values, wanted, sorter=order)
+    near = order[np.clip([found - 1, found], 0, len(values) - 1)]
+    nearest = np.abs(values[near] - wanted).argmin(axis=0)
+    index = np.take_along_axis(near, nearest[None], axis=0)[0]
+    if not np.isclose(values[index], wanted, 1e-9, 0).all():
         msg = "template_match's template channels must be among the data's."
         raise ParameterError(msg)
     return index
 
 
-def _energy(xp, sums, squares, size: int):
-    """Return windows' energy about their mean; 0 where rounding hides it."""
+def _windows(values, size: int):
+    """
+    Return the sums of each `size` samples along the last axis, and of the
+    two blocks of `size` they lie in: cumulative sums restart every block,
+    so their rounding stays near.
+    """
+    rows, length = values.shape
+    blocks = (length - size) // size + 2
+    padded = np.pad(values, [(0, 0), (0, blocks * size - length)])
+    sums = np.cumsum(padded.reshape(rows, blocks, size), axis=-1)
+    total = sums[..., -1:]
+    before = np.concatenate([np.zeros_like(total), sums[..., :-1]], axis=-1)
+    windows = total[:, :-1] - before[:, :-1] + before[:, 1:]
+    pairs = np.broadcast_to(total[:, :-1] + total[:, 1:], windows.shape)
+    lags = length - size + 1
+    return windows.reshape(rows, -1)[:, :lags], pairs.reshape(rows, -1)[:, :lags]
+
+
+def _energy(xp, sums, squares, scale, size: int):
+    """Return windows' energy about their mean; 0 below rounding of `scale`."""
     energy = squares - sums * sums / size
-    return xp.where(energy <= size * xp.finfo(energy.dtype).eps * squares, 0, energy)
+    return xp.where(energy <= size * xp.finfo(energy.dtype).eps * scale, 0, energy)
 
 
 def _ratio(xp, top, bottom):
@@ -132,28 +150,26 @@ class TemplateMatch(dc.PatchProcessor):
         data = np.moveaxis(data, axis, -1)
         size, length = template.shape[-1], data.shape[-1]
         lags, fft = length - size + 1, sft.next_fast_len(length, real=True)
-        ones = np.ones(size, dtype)
-        out = np.zeros((1 if stack else len(index), lags), dtype)
+        out = np.zeros((1 if stack else len(index), lags))
         step = max(1, _BLOCK // length)
         for start in range(0, len(index), step):
             rows = slice(start, start + step)
-            # The median, as for the template, of the data with 0 for NaN.
-            values = data[index[rows]].astype(dtype)
-            filled = np.where(np.isfinite(values), values, 0)
-            median = np.median(filled, axis=-1, keepdims=True)
-            values, filled = values - median, filled - median
-            shape = sft.rfft(template[rows].astype(dtype), fft).conj()
-            top = sft.irfft(sft.rfft(filled, fft) * shape, fft)[:, :lags]
-            # Each window summed on its own, which cannot drift; NaN stays in it.
-            sums, squares = (
-                correlate1d(x, ones, mode="constant", origin=-(size // 2))[:, :lags]
-                for x in (values, values * values)
+            # In float64, 0 for NaN, less the median, as for the template.
+            values = data[index[rows]].astype(np.float64)
+            finite = np.isfinite(values)
+            values = np.where(finite, values, 0)
+            values -= np.median(values, axis=-1, keepdims=True)
+            shape = sft.rfft(template[rows], fft).conj()
+            top = sft.irfft(sft.rfft(values, fft) * shape, fft)[:, :lags]
+            (sums, _), (squares, scale), (bad, _) = (
+                _windows(x, size) for x in (values, values * values, ~finite)
             )
-            with np.errstate(invalid="ignore"):  # inf - inf: NaN, as wanted
-                windows = _energy(np, sums, squares, size)
-            scores = _ratio(np, top, np.sqrt(energy[rows].astype(dtype) * windows))
+            windows = _energy(np, sums, squares, scale, size)
+            scores = _ratio(np, top, np.sqrt(energy[rows]) * np.sqrt(windows))
+            # NaN where the window holds NaN or infinity, as rolling ops give.
+            scores = np.where(bad > 0, np.nan, scores)
             if stack:
                 out += scores.sum(axis=0) / len(index)
             else:
                 out[rows] = scores
-        return np.moveaxis(out, -1, axis)
+        return np.moveaxis(out, -1, axis).astype(dtype, copy=False)
