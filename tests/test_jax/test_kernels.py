@@ -27,6 +27,7 @@ _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
+_TAGS |= {"fk_rescale", "gauge_response"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="jax")
 
 

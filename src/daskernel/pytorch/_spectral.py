@@ -12,6 +12,7 @@ from dascore.utils.tiles import get_tile_plan
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.nn import functional
 
+from daskernel.experimental._spectral import _SpectralGain
 from daskernel.pytorch._kernels import (
     _along,
     _as_float,
@@ -328,3 +329,19 @@ def _istft(
     stack = stack[(..., *(slice(0, x) for x in sizes))]
     tiles = (offset_axes, shape, size, starts, tile_axes, weights)
     return _reassemble(stack, *tiles)
+
+
+@register_kernel(_SpectralGain, "pytorch")
+def _spectral_gain(processor, data, *, axes=None, **plan):
+    """Return the data with their real spectrum over `axes` multiplied by the gain."""
+    # NumPy's eagerly; compiled, they are tensors already.
+    numpy = {k: v for k, v in plan.items() if isinstance(v, np.ndarray)}
+    plan |= {k: _tensor(v, data.device) for k, v in numpy.items()}
+    if data.is_complex():
+        parts = (data.real, data.imag)
+        real, imag = (_spectral_gain(processor, x, axes=axes, **plan) for x in parts)
+        return real + 1j * imag
+    spectrum = torch.fft.rfftn(_fft_input(data, False), dim=axes)
+    gain = processor._gain(torch, **plan).to(spectrum.real.dtype)
+    out = torch.fft.irfftn(spectrum * gain, s=[data.shape[x] for x in axes], dim=axes)
+    return out.to(_torch(processor.get_dtype(_numpy(data.dtype))))

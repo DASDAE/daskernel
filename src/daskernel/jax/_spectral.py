@@ -9,6 +9,7 @@ from dascore.utils import signal
 from dascore.utils.tiles import get_tile_plan
 from jax import lax
 
+from daskernel.experimental._spectral import _SpectralGain
 from daskernel.jax._filters import _refuse_unfinite
 from daskernel.jax._kernels import (
     _along,
@@ -16,6 +17,7 @@ from daskernel.jax._kernels import (
     _dft,
     _fft_input,
     _idft,
+    _kind,
     _operand,
     _real,
 )
@@ -293,3 +295,16 @@ def _istft(
     stack = stack[(..., *(slice(0, x) for x in sizes))]
     tiles = (offset_axes, shape, size, starts, tile_axes, weights)
     return _reassemble(stack, *tiles)
+
+
+@register_kernel(_SpectralGain, "jax")
+def _spectral_gain(processor, data, *, axes=None, **plan):
+    """Return the data with their real spectrum over `axes` multiplied by the gain."""
+    if _kind(data.dtype) == "c":
+        parts = (jnp.real(data), jnp.imag(data))
+        real, imag = (_spectral_gain(processor, x, axes=axes, **plan) for x in parts)
+        return real + 1j * imag
+    spectrum = jnp.fft.rfftn(_fft_input(data, False), axes=axes)
+    gain = jnp.asarray(processor._gain(jnp, **plan), spectrum.real.dtype)
+    out = jnp.fft.irfftn(spectrum * gain, s=[data.shape[x] for x in axes], axes=axes)
+    return out.astype(processor.get_dtype(np.dtype(data.dtype)))
