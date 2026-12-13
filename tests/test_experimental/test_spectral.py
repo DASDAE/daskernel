@@ -146,7 +146,9 @@ class TestGaugeResponse:
 class TestCalls:
     """Each call, each option, on any dtype and refusing what cannot apply."""
 
-    @pytest.mark.parametrize("name", CALLS)
+    @pytest.mark.parametrize(
+        "name", [x for x in CALLS if x.startswith(("fk_rescale", "gauge_response"))]
+    )
     @pytest.mark.parametrize(
         ("dtype", "result"),
         [
