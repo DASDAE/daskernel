@@ -9,7 +9,7 @@ import jax
 import numpy as np
 import pytest
 
-from daskernel.experimental import LocalSimilarity
+from daskernel.experimental import LocalSimilarity, LocalSlowness
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
@@ -18,6 +18,7 @@ from tests.harness import (
     harvest,
     runs,
 )
+from tests.test_experimental.calls import EDGES
 
 # The operations daskernel.jax has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper"}
@@ -30,6 +31,7 @@ _TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
 _TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
+_TAGS |= {"local_slowness"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="jax")
 
 
@@ -336,21 +338,43 @@ class TestIstft:
         _assert_pipeline(dc.Pipeline().istft(), stack)
 
 
+def _temporaries(kind, patch, **options) -> int:
+    """Return the bytes of temporaries an operation's kernel, compiled, holds."""
+    processor = kind(**options)
+    plan = processor.get_metadata(patch.drop_data())[1]
+    kernel = kind.kernel_for("jax", "jax")
+    run = jax.jit(lambda x: kernel(processor, x, **plan))
+    compiled = run.lower(np.asarray(patch.data)).compile()
+    return compiled.memory_analysis().temp_size_in_bytes
+
+
 class TestLocalSimilarity:
     """Local similarity's temporaries are bounded by the data's."""
 
     def test_neighbors_memory(self):
         """Eight neighbours each side need no more than one."""
         patch = dc.get_example_patch(shape=(20, 200))
+        size = functools.partial(
+            _temporaries, LocalSimilarity, patch, window=5, max_lag=1, samples=True
+        )
+        assert size(neighbors=8) <= 1.2 * size(neighbors=1)
 
-        def temporaries(neighbors: int) -> int:
-            similarity = LocalSimilarity(
-                window=5, neighbors=neighbors, max_lag=1, samples=True
-            )
-            plan = similarity.get_metadata(patch.drop_data())[1]
-            kernel = LocalSimilarity.kernel_for("jax", "jax")
-            run = jax.jit(lambda x: kernel(similarity, x, **plan))
-            compiled = run.lower(np.asarray(patch.data)).compile()
-            return compiled.memory_analysis().temp_size_in_bytes
 
-        assert temporaries(8) <= 1.2 * temporaries(1)
+class TestLocalSlowness:
+    """Local slowness's temporaries are bounded by a block of channels."""
+
+    def test_memory(self):
+        """Neither the grid nor the neighbours add any, nor data past a block."""
+        patch = dc.get_example_patch()
+        size = functools.partial(_temporaries, LocalSlowness, patch, window=5)
+        least = size(slowness=[0, 1e-3], neighbors=1, samples=True)
+        grid = np.linspace(-1e-3, 1e-3, 41)
+        assert size(slowness=grid, neighbors=10, samples=True) <= 1.2 * least
+        assert least < np.asarray(patch.data).nbytes
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_flat(self, dtype):
+        """Flat data fit every slowness alike, to roundoff: the one nearest zero."""
+        flat = EDGES.new(data=np.full(EDGES.shape, 0.1, dtype))
+        call = LocalSlowness(slowness=[-0.003, 0.001, 0.002], window=5, samples=True)
+        _assert_pipeline(dc.Pipeline(call), flat)

@@ -7,7 +7,12 @@ import numpy as np
 from dascore.extensions import register_kernel
 from jax import lax
 
-from daskernel.experimental._coherence import LocalSimilarity, Semblance
+from daskernel.experimental._coherence import (
+    _BLOCK,
+    LocalSimilarity,
+    LocalSlowness,
+    Semblance,
+)
 from daskernel.jax._kernels import _along
 
 
@@ -105,5 +110,73 @@ def _semblance(processor, data, *, axes=None, shifts=None, window=None):
         return _divide(top, _window_sum(live * power, window))
 
     out = lax.map(scan, jnp.asarray(shifts))
+    dtype = processor.get_dtype(np.dtype(data.dtype))
+    return jnp.moveaxis(out, (0, -1), axes).astype(dtype)
+
+
+@register_kernel(LocalSlowness, "jax")
+def _local_slowness(
+    processor,
+    data,
+    *,
+    axes=None,
+    semblance=None,
+    shifts=None,
+    slowness=None,
+    window=None,
+):
+    """Return each sample's slowness of greatest semblance, or that semblance."""
+    x = _work(processor, data, axes)
+    real = np.finfo(x.dtype).dtype
+    count, size, near = x.shape[0], x.shape[-1], shifts.shape[1] // 2
+    # As the reference's: semblances alike but for roundoff differ by less.
+    tolerance = 8 * (shifts.shape[1] + window) * np.finfo(real).eps
+    # Blocks of channels, as the reference's; the last overlaps the one before.
+    block = min(count, max(1, _BLOCK // max(1, x[0].size)))
+    shape, time = (block, *x.shape[1:]), jnp.arange(size)
+    rows = (jnp.asarray(slowness).astype(real), jnp.asarray(shifts))
+
+    def channels(out, start):
+        """Return the output with the block of channels from `start`."""
+        channel = start + jnp.arange(block)
+
+        def neighbour(sums, item):
+            """Return the sums with each channel's neighbour k, read `shift` later."""
+            k, shift = item
+            # A whole shift reads one sample, not its neighbour too.
+            whole = jnp.floor(shift)
+            first = time + whole.astype(np.int64)
+            last = first + jnp.ceil(shift - whole).astype(np.int64)
+            has = _along((channel + k >= 0) & (channel + k < count), 0, x.ndim)
+            inside = has & (first >= 0) & (last < size)
+            y = x[jnp.clip(channel + k, 0, count - 1)]
+            a, b = (
+                jnp.take(y, jnp.clip(z, 0, size - 1), axis=-1) for z in (first, last)
+            )
+            trace = jnp.where(inside, a + (shift - whole).astype(real) * (b - a), 0)
+            stack, power, live = sums
+            return (stack + trace, power + jnp.abs(trace) ** 2, live + inside), None
+
+        def scan(carry, item):
+            """Return the best semblances and their slownesses, with one more."""
+            best, found = carry
+            value, row = item
+            live = jnp.zeros((block, *[1] * (x.ndim - 2), size), real)
+            sums = (jnp.zeros(shape, x.dtype), jnp.zeros(shape, real), live)
+            offsets = np.arange(-near, near + 1)
+            (stack, power, live), _ = lax.scan(neighbour, sums, (offsets, row))
+            top = _window_sum(jnp.abs(stack) ** 2, window)
+            now = _divide(top, _window_sum(live * power, window))
+            better = now > best + tolerance
+            best = jnp.where(better | jnp.isnan(now), now, best)
+            return (best, jnp.where(better, value, found)), None
+
+        empty = (jnp.full(shape, -np.inf, real), jnp.zeros(shape, real))
+        (best, found), _ = lax.scan(scan, empty, rows)
+        done = best if semblance else jnp.where(jnp.isnan(best), np.nan, found)
+        return lax.dynamic_update_slice_in_dim(out, done, start, 0), None
+
+    starts = np.minimum(np.arange(0, count, block), count - block)
+    out, _ = lax.scan(channels, jnp.zeros(x.shape, real), starts)
     dtype = processor.get_dtype(np.dtype(data.dtype))
     return jnp.moveaxis(out, (0, -1), axes).astype(dtype)

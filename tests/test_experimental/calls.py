@@ -95,6 +95,9 @@ EDGE_CALLS = {
     "semblance": lambda x: x.experimental.semblance(
         [-0.02, -0.008, 0, 0.005, 0.02], 5, samples=True
     ),
+    "local_slowness": lambda x: x.experimental.local_slowness(
+        [-0.02, -0.008, 0, 0.005, 0.02], 5, neighbors=9, samples=True
+    ),
     # Another dimension, and time first.
     "local_similarity/extra_dim": lambda x: (
         x.append_dims(shot=2)
@@ -106,8 +109,16 @@ EDGE_CALLS = {
         .transpose("time", "shot", "distance")
         .experimental.semblance([0.005], 3, samples=True)
     ),
+    "local_slowness/extra_dim": lambda x: (
+        x.append_dims(shot=2)
+        .transpose("time", "shot", "distance")
+        .experimental.local_slowness([-0.008, 0.005], 3, 2, True, samples=True)
+    ),
     # An empty one.
     "semblance/empty_dim": lambda x: x.append_dims(shot=0).experimental.semblance(
         [0.005], 3, samples=True
     ),
+    "local_slowness/empty_dim": lambda x: x.append_dims(
+        shot=0
+    ).experimental.local_slowness([0.005], 3, samples=True),
 }
