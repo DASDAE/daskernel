@@ -2,10 +2,11 @@
 Conformance of a namespace's kernels with DASCore's NumPy kernels.
 
 DASCore's own calls are run: those `scripts/differential_check.py` compares
-across versions, and the dtype sweep of `tests/test_core/test_processor.py`.
-Each run of an operation a namespace has a kernel for is run again on its
-backend, eagerly and as a pipeline, and compared with NumPy's. The calls are
-read from the checkout DASCore is installed from, editable.
+across versions, and the dtype sweep of `tests/test_core/test_processor.py`,
+which takes the experimental calls too. Each run of an operation a namespace
+has a kernel for is run again on its backend, eagerly and as a pipeline, and
+compared with NumPy's. The calls are read from the checkout DASCore is
+installed from, editable.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ import dascore as dc
 import numpy as np
 import pytest
 from dascore.exceptions import ParameterError
+
+from tests.test_experimental.calls import CALLS, PATCH
 
 # The backends of daskernel's namespaces.
 BACKENDS = ("jax", "pytorch")
@@ -112,6 +115,9 @@ def _calls() -> dict:
             calls[f"sweep/{dtype}/{name}"] = functools.partial(call, matrix)
         for number, call in enumerate(sweep["_MORE_CALLS"]):
             calls[f"sweep/{dtype}/more_{number}"] = functools.partial(call, other)
+        strain = PATCH.new(data=sweep["_as_dtype"](np.asarray(PATCH.data), dtype))
+        for name, call in CALLS.items():
+            calls[f"experimental/{dtype}/{name}"] = functools.partial(call, strain)
     return calls
 
 
@@ -275,7 +281,8 @@ def check_plan_keys(backend: str, tags: set[str]) -> None:
     rows = [x.split("\t") for x in path.read_text("utf-8").splitlines()]
     plans = {row[0]: set(row[1:]) for row in rows}
     found = {x for x in plans if hasattr(dc.Patch, x) and ours(_processor(x), backend)}
-    assert found == tags
+    # Experimental operations are not patch methods, nor in the baseline.
+    assert found == {x for x in tags if hasattr(dc.Patch, x)}
     for tag in found:
         kernel = _processor(tag).kernel_for(backend, backend)
         keywords = list(inspect.signature(kernel).parameters.values())[2:]
