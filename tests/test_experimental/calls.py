@@ -9,6 +9,8 @@ import numpy as np
 PATCH = dc.get_example_patch().update_attrs(data_type="strain")
 # Slownesses in s/m, either way along the fibre.
 SLOWNESS = np.linspace(-0.002, 0.002, 9)
+# Fewer, for the costlier local slant stacks.
+FEW = SLOWNESS[::2]
 
 CALLS = {
     "fk_rescale": lambda x: x.experimental.fk_rescale(),
@@ -43,6 +45,19 @@ CALLS = {
     ),
     "local_similarity/time_first": lambda x: (
         x.transpose().experimental.local_similarity(0.05)
+    ),
+    "local_slowness": lambda x: x.experimental.local_slowness(FEW, 0.05, 2),
+    "local_slowness/samples": lambda x: x.experimental.local_slowness(
+        FEW, 11, 2, samples=True
+    ),
+    "local_slowness/semblance": lambda x: x.experimental.local_slowness(
+        FEW, 0.05, 2, semblance=True
+    ),
+    "local_slowness/quantity": lambda x: x.experimental.local_slowness(
+        FEW * 1000 * dc.get_quantity("s/km"), dc.get_quantity("50 ms"), 2
+    ),
+    "local_slowness/time_first": lambda x: x.transpose().experimental.local_slowness(
+        FEW, 0.05, 2
     ),
     "semblance": lambda x: x.experimental.semblance(SLOWNESS, 0.05),
     "semblance/samples": lambda x: x.experimental.semblance(SLOWNESS, 11, samples=True),
