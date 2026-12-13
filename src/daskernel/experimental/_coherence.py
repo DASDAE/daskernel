@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import dascore as dc
@@ -39,6 +40,52 @@ def _divide(top, bottom):
     return top / np.where(bottom == 0, 1, bottom)
 
 
+def _slowness(meta, value):
+    """Return slownesses as numbers in time over distance units, and the units."""
+    time, distance = meta.get_coord("time"), meta.get_coord("distance")
+    units = [dc.get_quantity(x.units) for x in (time, distance)]
+    units = None if None in units else units[0] / units[1]
+    slowness = np.atleast_1d(convert_units(value, units))
+    if not (
+        slowness.dtype.kind in "iuf"
+        and slowness.ndim == 1
+        and slowness.size
+        and np.isfinite(slowness).all()
+        and (np.diff(slowness) > 0).all()
+    ):
+        msg = f"slowness must be non-empty, finite and increasing, not {value!r}."
+        raise ParameterError(msg)
+    return slowness, units
+
+
+def _add_shifted(sums, x, shift):
+    """
+    Add x read `shift` samples later, linearly interpolated, its power and
+    one, to (stack, power, live) where both samples read are in the data.
+    """
+    stack, power, live = sums
+    size, whole = x.shape[-1], math.floor(shift)
+    frac = float(shift - whole)
+    # A whole shift reads one sample.
+    step = math.ceil(frac)
+    start = max(-whole, 0)
+    stop = max(min(size, size - whole - step), start)
+    a, b = (
+        x[..., start + whole + i : stop + whole + i].astype(stack.dtype, copy=False)
+        for i in (0, step)
+    )
+    trace = a + frac * (b - a)
+    stack[..., start:stop] += trace
+    power[..., start:stop] += np.abs(trace) ** 2
+    live[..., start:stop] += 1
+
+
+def _semblance(stack, power, live, window: int):
+    """Return the windowed semblance of a stack of `live` traces of `power`."""
+    top = _window_sum(np.abs(stack) ** 2, window)
+    return _divide(top, _window_sum(live * power, window))
+
+
 class _Coherence(dc.PatchProcessor):
     """Run on (distance, ..., time) data, giving real floats."""
 
@@ -50,15 +97,15 @@ class _Coherence(dc.PatchProcessor):
         """Keep single precision, made real; the rest become float64."""
         return np.dtype(np.float32 if dtype.char in "fF" else np.float64)
 
-    def _metadata(self, meta, coords=None):
-        """Return the metadata with no data units, and the axes."""
-        out = meta.new(coords=coords, attrs=meta.attrs.update(data_units=None))
+    def _metadata(self, meta, coords=None, units=None):
+        """Return the metadata with `units` as data units, and the axes."""
+        out = meta.new(coords=coords, attrs=meta.attrs.update(data_units=units))
         return out, {"axes": (meta.get_axis("distance"), meta.get_axis("time"))}
 
     def _work(self, data, axes):
-        """Return the data as floats, distance first and time last."""
+        """Return the data, distance first and time last, and the dtype to use."""
         dtype = np.result_type(data.dtype, self.get_dtype(data.dtype))
-        return np.moveaxis(data, axes, (0, -1)).astype(dtype, copy=False)
+        return np.moveaxis(data, axes, (0, -1)), dtype
 
     def _done(self, result, axes, dtype):
         """Return a result back in the data's axes, in the result's dtype."""
@@ -122,7 +169,8 @@ class LocalSimilarity(_Coherence):
 
     def numpy_kernel(self, data, *, axes, window, neighbors, lags):
         """Return each channel's mean, over neighbours, of its best |CC|."""
-        x = self._work(data, axes)
+        x, dtype = self._work(data, axes)
+        x = x.astype(dtype, copy=False)
         count, size = len(x), x.shape[-1]
         padded = np.pad(x, [(0, 0)] * (x.ndim - 1) + [(lags, lags)])
         power = np.abs(padded) ** 2
@@ -194,17 +242,7 @@ class Semblance(_Coherence):
         """Return slowness in place of distance, and each slowness's shifts."""
         window = _samples(meta, self.window, self.samples)
         time, distance = meta.get_coord("time"), meta.get_coord("distance")
-        units = [dc.get_quantity(x.units) for x in (time, distance)]
-        units = None if None in units else units[0] / units[1]
-        slowness = np.atleast_1d(convert_units(self.slowness, units))
-        if not (
-            slowness.dtype.kind in "iuf"
-            and slowness.ndim == 1
-            and np.isfinite(slowness).all()
-            and (np.diff(slowness) > 0).all()
-        ):
-            msg = f"slowness must be finite and increasing, not {self.slowness!r}."
-            raise ParameterError(msg)
+        slowness, units = _slowness(meta, self.slowness)
         coords = (
             meta.coords.drop_associated("distance", None)
             .update(distance=slowness)
@@ -217,35 +255,123 @@ class Semblance(_Coherence):
         return out, {**plan, "window": window, "shifts": shifts}
 
     def numpy_kernel(self, data, *, axes, window, shifts):
-        """Return the semblance of each row of shifts, by blocks of channels."""
-        x = np.moveaxis(data, axes, (0, -1))
-        dtype = np.result_type(data.dtype, self.get_dtype(data.dtype))
+        """Return the semblance of each row of shifts, a channel at a time."""
+        x, dtype = self._work(data, axes)
         real = np.finfo(dtype).dtype
-        count, size = len(x), x.shape[-1]
-        block = max(1, _BLOCK // x[0].size)
-        shape = (-1, *[1] * (x.ndim - 2), size)
         out = np.empty((len(shifts), *x.shape[1:]), real)
         for number, row in enumerate(shifts):
-            # Each channel's whole shift and fraction; a whole one reads one sample.
-            whole = np.floor(row).astype(np.intp)
-            frac = (row - whole).astype(real).reshape(-1, *[1] * (x.ndim - 1))
-            step = np.ceil(row - whole).astype(np.intp)
-            stack, power = np.zeros(x.shape[1:], dtype), np.zeros(x.shape[1:], real)
-            live = np.zeros(size, real)
-            for start in range(0, count, block):
-                rows = slice(start, start + block)
-                first = np.arange(size) + whole[rows, None]
-                last = first + step[rows, None]
-                inside = (first >= 0) & (last < size)
-                a, b = (
-                    np.take_along_axis(x[rows], z.reshape(shape), -1)
-                    for z in np.clip([first, last], 0, size - 1)
-                )
-                a, b = a.astype(dtype, copy=False), b.astype(dtype, copy=False)
-                traces = np.where(inside.reshape(shape), a + frac[rows] * (b - a), 0)
-                stack += traces.sum(axis=0)
-                power += (np.abs(traces) ** 2).sum(axis=0)
-                live += inside.sum(axis=0)
-            top = _window_sum(np.abs(stack) ** 2, window)
-            out[number] = _divide(top, _window_sum(live * power, window))
+            stack, power = np.zeros(x[0].shape, dtype), np.zeros(x[0].shape, real)
+            live = np.zeros(x.shape[-1], real)
+            for channel, shift in zip(x, row):
+                _add_shifted((stack, power, live), channel, shift)
+            out[number] = _semblance(stack, power, live, window)
         return self._done(out, axes, data.dtype)
+
+
+class LocalSlowness(_Coherence):
+    r"""
+    Apparent slowness of greatest local semblance, at each channel and time.
+
+    The one of `slowness` with the greatest semblance, as `Semblance` defines
+    it, over `neighbors` channels each side (fewer at the ends), with $x_0$
+    the channel's own distance (Lior et al. 2021, doi:10.5194/se-12-1421-2021).
+    Ties, to roundoff, as of flat data, go to the slowness nearest zero.
+    Channels must be evenly spaced.
+
+    Parameters
+    ----------
+    slowness
+        Increasing slownesses; a quantity, or numbers in time over distance
+        units (s/m for most DAS). Positive moves toward greater distance.
+    window
+        The window; a quantity, or a number in time units or samples. Odd in
+        samples; rounded up to odd otherwise.
+    neighbors
+        Channels each side stacked.
+    semblance
+        If True, give the semblance of the slowness found, not the slowness.
+    samples
+        If True, a number `window` is samples.
+
+    Examples
+    --------
+    >>> import dascore as dc
+    >>> import numpy as np
+    >>> patch = dc.get_example_patch()
+    >>> grid = np.linspace(-1e-3, 1e-3, 5)
+    >>> slowness = patch.experimental.local_slowness(grid, 0.05, neighbors=3)
+    """
+
+    __version__ = "0.1"
+    slowness: Any
+    window: Any
+    neighbors: int = 10
+    semblance: bool = False
+    samples: bool = False
+
+    @staticmethod
+    def local_slowness(
+        patch,
+        /,
+        slowness: Any,
+        window: Any,
+        neighbors: int = 10,
+        semblance: bool = False,
+        samples: bool = False,
+    ):
+        """Apparent slowness of greatest local semblance, at each sample."""
+        return LocalSlowness(
+            slowness=slowness,
+            window=window,
+            neighbors=neighbors,
+            semblance=semblance,
+            samples=samples,
+        ).run(patch)
+
+    def get_metadata(self, meta):
+        """Return the metadata, and each slowness's shifts of each neighbour."""
+        count = meta.get_coord("distance").size
+        if self.neighbors < 1 or count < 2:
+            msg = "local_slowness needs neighbors >= 1, and two channels."
+            raise ParameterError(msg)
+        window = _samples(meta, self.window, self.samples)
+        slowness, units = _slowness(meta, self.slowness)
+        out, plan = self._metadata(meta, units=None if self.semblance else units)
+        # Nearest zero first, so that ties go to it.
+        slowness = slowness[np.argsort(np.abs(slowness), kind="stable")]
+        near = min(self.neighbors, count - 1)
+        step = meta.get_coord("distance", require_evenly_sampled=True).step
+        offsets = np.arange(-near, near + 1) * dc.to_float(step)
+        shifts = slowness[:, None] * offsets / dc.to_float(meta.get_coord("time").step)
+        plan |= {"window": window, "shifts": shifts, "slowness": slowness}
+        return out, {**plan, "semblance": self.semblance}
+
+    def numpy_kernel(self, data, *, axes, window, shifts, slowness, semblance):
+        """Return each sample's slowness of greatest semblance, or that semblance."""
+        x, dtype = self._work(data, axes)
+        real = np.finfo(dtype).dtype
+        count, near = len(x), len(shifts[0]) // 2
+        best, found = np.full(x.shape, -np.inf, real), np.zeros(x.shape, real)
+        # Each semblance is within (3M + 2W + 5) eps of its value, for M
+        # channels and a window of W, so two alike but for that differ by less.
+        tolerance = 8 * (len(shifts[0]) + window) * np.finfo(real).eps
+        block = max(1, _BLOCK // x[0].size)
+        for start in range(0, count, block):
+            stop = min(start + block, count)
+            rows, shape = slice(start, stop), x[start:stop].shape
+            for value, row in zip(slowness, shifts):
+                stack, power = np.zeros(shape, dtype), np.zeros(shape, real)
+                live = np.zeros((shape[0], *[1] * (x.ndim - 2), shape[-1]), real)
+                for k, shift in zip(range(-near, near + 1), row):
+                    # The block's channels i with a neighbour i + k.
+                    first = max(start, -k)
+                    last = max(first, min(stop, count - k))
+                    i = slice(first - start, last - start)
+                    sums = (stack[i], power[i], live[i])
+                    _add_shifted(sums, x[first + k : last + k], shift)
+                now = _semblance(stack, power, live, window)
+                better = now > best[rows] + tolerance
+                np.copyto(found[rows], value, where=better)
+                np.copyto(best[rows], now, where=better | np.isnan(now))
+        np.copyto(found, np.nan, where=np.isnan(best))
+        return self._done(best if semblance else found, axes, data.dtype)
