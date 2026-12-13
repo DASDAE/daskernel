@@ -5,9 +5,11 @@ from __future__ import annotations
 import functools
 
 import dascore as dc
+import jax
 import numpy as np
 import pytest
 
+from daskernel.experimental import LocalSimilarity
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
@@ -332,3 +334,23 @@ class TestIstft:
         """Some windows dropped, or their order reversed."""
         stack = move(dc.get_example_patch().stft(time=0.2))
         _assert_pipeline(dc.Pipeline().istft(), stack)
+
+
+class TestLocalSimilarity:
+    """Local similarity's temporaries are bounded by the data's."""
+
+    def test_neighbors_memory(self):
+        """Eight neighbours each side need no more than one."""
+        patch = dc.get_example_patch(shape=(20, 200))
+
+        def temporaries(neighbors: int) -> int:
+            similarity = LocalSimilarity(
+                window=5, neighbors=neighbors, max_lag=1, samples=True
+            )
+            plan = similarity.get_metadata(patch.drop_data())[1]
+            kernel = LocalSimilarity.kernel_for("jax", "jax")
+            run = jax.jit(lambda x: kernel(similarity, x, **plan))
+            compiled = run.lower(np.asarray(patch.data)).compile()
+            return compiled.memory_analysis().temp_size_in_bytes
+
+        assert temporaries(8) <= 1.2 * temporaries(1)

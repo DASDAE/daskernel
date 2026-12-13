@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import functools
+import math
+import re
 
 import dascore as dc
 import numpy as np
 import pytest
 import torch
+from torch._inductor.utils import run_and_get_code
 
-from daskernel.experimental import Semblance
+from daskernel.experimental import LocalSimilarity, Semblance
 from daskernel.pytorch import _coherence
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
+    assert_same,
     check_plan_keys,
     check_run,
     harvest,
@@ -44,6 +48,22 @@ _FAILS["calls/istft_bad_detrended"] = pytest.mark.xfail(
 )
 
 
+def _compiles(processor, patch) -> bool:
+    """Whether pytorch compiles: local similarity only of one neighbour, unlagged."""
+    if not isinstance(processor, LocalSimilarity):
+        return True
+    plan = processor.get_metadata(patch.drop_data())[1]
+    return plan["neighbors"] == 1 and not plan["lags"]
+
+
+def _largest_buffer(pipe, patch) -> int:
+    """Return the most elements a buffer of a pipeline's compiled code holds."""
+    with torch._inductor.config.patch(force_disable_caches=True):
+        _, code = run_and_get_code(_assert_pipeline, pipe, patch)
+    shapes = re.findall(r"empty_strided_cpu\(\(([\d, ]*)\)", "\n".join(code))
+    return max(math.prod(int(x) for x in y.split(",") if x.strip()) for y in shapes)
+
+
 def _holds(dtype) -> bool:
     """Whether torch holds a dtype: numbers, but not long double or wide unsigned."""
     dtype = np.dtype(dtype)
@@ -64,7 +84,7 @@ class TestDascoreCalls:
         found = runs(name, "pytorch")
         assert found
         for processor, patch, expected in found:
-            check_run(processor, patch, expected, "pytorch", _holds)
+            check_run(processor, patch, expected, "pytorch", _holds, _compiles)
 
     def test_every_kernel_runs(self):
         """DASCore's calls run every operation daskernel has a kernel for."""
@@ -307,13 +327,37 @@ class TestTauP:
 
 
 class TestSemblance:
-    """Eagerly, by blocks of channels, as NumPy's."""
+    """Semblance in bounded memory, as NumPy's."""
 
     def test_blocks(self, monkeypatch):
-        """Blocks of three of the eight channels."""
+        """Eagerly, blocks of three of the eight channels."""
         monkeypatch.setattr(_coherence, "_CHUNK", 3 * EDGES.shape[1])
         semblance = Semblance(slowness=[-0.02, 0, 0.005], window=5, samples=True)
         _assert_pipeline(dc.Pipeline(semblance), EDGES)
+
+    def test_complex_fused(self):
+        """Compiled, complex data's shifted traces of every slowness are not held."""
+        data = np.nan_to_num(np.asarray(EDGES.data))
+        patch = EDGES.new(data=data + 1j * data[::-1])
+        slowness = np.linspace(-0.02, 0.02, 51)
+        pipe = dc.Pipeline(Semblance(slowness=slowness, window=5, samples=True))
+        assert _largest_buffer(pipe, patch) < len(slowness) * data.size
+
+
+class TestLocalSimilarity:
+    """Local similarity in memory bounded by the data's, as NumPy's."""
+
+    @pytest.mark.parametrize(
+        "options", [{"max_lag": 2}, {"neighbors": 3}], ids=["lags", "neighbors"]
+    )
+    def test_unrolled_eager(self, options):
+        """Lags or neighbours, which inductor would hold at once, run eagerly."""
+        similarity = LocalSimilarity(window=5, samples=True, **options)
+        pipe = dc.Pipeline(similarity)
+        patch = EDGES.set_backend("pytorch")
+        misses = patch.backend.cache_info().misses
+        assert_same(pipe(patch), pipe(EDGES), EDGES)
+        assert patch.backend.cache_info().misses == misses
 
 
 class TestWhiten:

@@ -49,8 +49,9 @@ _MODULES = {x.__name__ for x in (_coherence, _filters, _kernels, _signal, _spect
 
 
 def _compiles(step) -> bool:
-    """Whether a step's kernel is daskernel's."""
-    return getattr(step.kernel, "__module__", None) in _MODULES
+    """Whether a step's kernel is daskernel's, and compiles in bounded memory."""
+    ours = getattr(step.kernel, "__module__", None) in _MODULES
+    return ours and not _coherence._unrolled(step)
 
 
 # The compiled runs of every pytorch backend; a run's key holds the device.

@@ -8,6 +8,7 @@ from dascore.extensions import register_kernel
 from jax import lax
 
 from daskernel.experimental._coherence import LocalSimilarity, Semblance
+from daskernel.jax._kernels import _along
 
 
 def _window_sum(data, size: int):
@@ -39,39 +40,40 @@ def _local_similarity(
     count, size = x.shape[0], x.shape[-1]
     padded = jnp.pad(x, [(0, 0)] * (x.ndim - 1) + [(lags, lags)])
     power = jnp.abs(padded) ** 2
+    own = power[..., lags : lags + size]
     # Where a neighbour, at each lag, is within the data.
     live = np.pad(np.ones(size, power.dtype), lags)
-    near = min(neighbors, count - 1)
-    # Channels i, and their neighbours i + k.
-    pairs = [
-        (slice(max(-k, 0), count - max(k, 0)), slice(max(k, 0), count - max(-k, 0)))
-        for k in (*range(-near, 0), *range(1, near + 1))
-    ]
-
-    def lag(best, start):
-        """Return the best ratios, with one more lag's."""
-
-        def at(z):
-            """Return the samples at this lag."""
-            return lax.dynamic_slice_in_dim(z, start, size, axis=-1)
-
-        # Each norm sums only the samples the product reads.
-        mine = jnp.sqrt(_window_sum(power[..., lags : lags + size] * at(live), window))
-        theirs = jnp.sqrt(_window_sum(at(power), window))
-        out = []
-        for (i, j), value in zip(pairs, best, strict=True):
-            cross = jnp.abs(_window_sum(x[i] * jnp.conj(at(padded[j])), window))
-            out.append(jnp.maximum(value, _divide(cross, mine[i] * theirs[j])))
-        return out, None
-
-    total = jnp.zeros(power[..., :size].shape, power.dtype)
-    # Scanned, one lag's sums are held at a time; unrolled, XLA holds them all.
-    best, _ = lax.scan(lag, [total[i] for i, _ in pairs], jnp.arange(2 * lags + 1))
-    for (i, _), value in zip(pairs, best, strict=True):
-        total = total.at[i].add(value)
     channel = np.arange(count)
+    near = min(neighbors, count - 1)
+
+    def neighbour(total, k):
+        """Return the total with each channel's best ratio with channel + k."""
+        # Scanned, as the lags, so one neighbour's sums are held at a time.
+        j = jnp.clip(channel + k, 0, count - 1)
+        other, other_power = padded[j], power[j]
+
+        def lag(best, start):
+            """Return the best ratios, with one more lag's."""
+
+            def at(z):
+                """Return the samples at this lag."""
+                return lax.dynamic_slice_in_dim(z, start, size, axis=-1)
+
+            # Each norm sums only the samples the product reads.
+            mine = _window_sum(own * at(live), window)
+            theirs = _window_sum(at(other_power), window)
+            cross = jnp.abs(_window_sum(x * jnp.conj(at(other)), window))
+            ratio = _divide(cross, jnp.sqrt(mine) * jnp.sqrt(theirs))
+            return jnp.maximum(best, ratio), None
+
+        best, _ = lax.scan(lag, jnp.zeros_like(own), jnp.arange(2 * lags + 1))
+        has = (channel + k >= 0) & (channel + k < count)
+        return total + jnp.where(_along(has, 0, x.ndim), best, 0), None
+
+    offsets = np.array([*range(-near, 0), *range(1, near + 1)])
+    total, _ = lax.scan(neighbour, jnp.zeros_like(own), offsets)
     have = np.minimum(channel, near) + np.minimum(count - 1 - channel, near)
-    total = total / have.reshape(-1, *[1] * (x.ndim - 1)).astype(power.dtype)
+    total = total / _along(have.astype(power.dtype), 0, x.ndim)
     out = processor.get_dtype(np.dtype(data.dtype))
     return jnp.moveaxis(total, (0, -1), axes).astype(out)
 

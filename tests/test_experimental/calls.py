@@ -106,4 +106,8 @@ EDGE_CALLS = {
         .transpose("time", "shot", "distance")
         .experimental.semblance([0.005], 3, samples=True)
     ),
+    # An empty one.
+    "semblance/empty_dim": lambda x: x.append_dims(shot=0).experimental.semblance(
+        [0.005], 3, samples=True
+    ),
 }
