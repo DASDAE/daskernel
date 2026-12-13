@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import ParameterError
 
-from tests.test_experimental.calls import CALLS, PATCH
+from tests.test_experimental.calls import CALLS, EDGE_CALLS, EDGES, PATCH
 
 # The backends of daskernel's namespaces.
 BACKENDS = ("jax", "pytorch")
@@ -118,6 +118,12 @@ def _calls() -> dict:
         strain = PATCH.new(data=sweep["_as_dtype"](np.asarray(PATCH.data), dtype))
         for name, call in CALLS.items():
             calls[f"experimental/{dtype}/{name}"] = functools.partial(call, strain)
+    for dtype in ("float32", "float64", "complex128"):
+        data = np.asarray(EDGES.data)
+        data = data + 1j * data[::-1] if dtype.startswith("c") else data
+        edges = EDGES.new(data=data.astype(dtype))
+        for name, call in EDGE_CALLS.items():
+            calls[f"edges/{dtype}/{name}"] = functools.partial(call, edges)
     return calls
 
 
@@ -228,10 +234,11 @@ def _numpy_run(processor, patch):
         return error
 
 
-def check_run(processor, patch, expected, backend: str, holds) -> None:
+def check_run(processor, patch, expected, backend: str, holds, compiles=None) -> None:
     """
     Assert a run on a backend gives what it gave on NumPy, eagerly and piped;
-    data of a dtype `holds` refuses are refused.
+    data of a dtype `holds` refuses are refused, and runs `compiles` declines
+    are not compiled.
     """
     if not holds(patch.dtype):
         with pytest.raises(ParameterError):
@@ -254,14 +261,17 @@ def check_run(processor, patch, expected, backend: str, holds) -> None:
     pipe = dc.Pipeline(processor)
     assert eager.dtype == pipe(on_backend.drop_data()).dtype
     assert_same(pipe(on_backend), eager, patch)
-    assert_compiled(pipe, on_backend)
+    assert_compiled(pipe, on_backend, compiles is None or compiles(processor, patch))
 
 
-def assert_compiled(pipe: dc.Pipeline, patch: dc.Patch):
-    """Assert a pipeline of one run was compiled and kept: run again, it is reused."""
-    hits = patch.backend.cache_info().hits
+def assert_compiled(pipe: dc.Pipeline, patch: dc.Patch, compiled: bool = True):
+    """
+    Assert a pipeline of one run was compiled and kept, or never compiled:
+    run again, it is reused, or still not compiled.
+    """
+    info = patch.backend.cache_info()
     pipe(patch)
-    assert patch.backend.cache_info().hits == hits + 1
+    assert patch.backend.cache_info()[:2] == (info.hits + compiled, info.misses)
 
 
 def assert_pipeline(pipe: dc.Pipeline, patch: dc.Patch, backend: str):

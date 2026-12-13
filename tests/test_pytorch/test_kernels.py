@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import functools
+import math
+import re
 
 import dascore as dc
 import numpy as np
 import pytest
 import torch
+from torch._inductor.utils import run_and_get_code
 
+from daskernel.experimental import LocalSimilarity, Semblance
+from daskernel.pytorch import _coherence
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
+    assert_same,
     check_plan_keys,
     check_run,
     harvest,
     runs,
 )
+from tests.test_experimental.calls import EDGES
 
 # The operations daskernel.pytorch has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
@@ -28,7 +35,7 @@ _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
-_TAGS |= {"fk_rescale", "gauge_response"}
+_TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
 _NOISE = pytest.mark.xfail(
@@ -39,6 +46,22 @@ _FAILS = {f"{x}/bool/phase_weighted_stack": _NOISE for x in ("matrix", "sweep")}
 _FAILS["calls/istft_bad_detrended"] = pytest.mark.xfail(
     raises=TypeError, reason="DASCore prints a patch's tensor with NumPy, in its error"
 )
+
+
+def _compiles(processor, patch) -> bool:
+    """Whether pytorch compiles: local similarity only of one neighbour, unlagged."""
+    if not isinstance(processor, LocalSimilarity):
+        return True
+    plan = processor.get_metadata(patch.drop_data())[1]
+    return plan["neighbors"] == 1 and not plan["lags"]
+
+
+def _largest_buffer(pipe, patch) -> int:
+    """Return the most elements a buffer of a pipeline's compiled code holds."""
+    with torch._inductor.config.patch(force_disable_caches=True):
+        _, code = run_and_get_code(_assert_pipeline, pipe, patch)
+    shapes = re.findall(r"empty_strided_cpu\(\(([\d, ]*)\)", "\n".join(code))
+    return max(math.prod(int(x) for x in y.split(",") if x.strip()) for y in shapes)
 
 
 def _holds(dtype) -> bool:
@@ -61,7 +84,7 @@ class TestDascoreCalls:
         found = runs(name, "pytorch")
         assert found
         for processor, patch, expected in found:
-            check_run(processor, patch, expected, "pytorch", _holds)
+            check_run(processor, patch, expected, "pytorch", _holds, _compiles)
 
     def test_every_kernel_runs(self):
         """DASCore's calls run every operation daskernel has a kernel for."""
@@ -301,6 +324,40 @@ class TestTauP:
         coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
         patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
         _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
+
+
+class TestSemblance:
+    """Semblance in bounded memory, as NumPy's."""
+
+    def test_blocks(self, monkeypatch):
+        """Eagerly, blocks of three of the eight channels."""
+        monkeypatch.setattr(_coherence, "_CHUNK", 3 * EDGES.shape[1])
+        semblance = Semblance(slowness=[-0.02, 0, 0.005], window=5, samples=True)
+        _assert_pipeline(dc.Pipeline(semblance), EDGES)
+
+    def test_complex_fused(self):
+        """Compiled, complex data's shifted traces of every slowness are not held."""
+        data = np.nan_to_num(np.asarray(EDGES.data))
+        patch = EDGES.new(data=data + 1j * data[::-1])
+        slowness = np.linspace(-0.02, 0.02, 51)
+        pipe = dc.Pipeline(Semblance(slowness=slowness, window=5, samples=True))
+        assert _largest_buffer(pipe, patch) < len(slowness) * data.size
+
+
+class TestLocalSimilarity:
+    """Local similarity in memory bounded by the data's, as NumPy's."""
+
+    @pytest.mark.parametrize(
+        "options", [{"max_lag": 2}, {"neighbors": 3}], ids=["lags", "neighbors"]
+    )
+    def test_unrolled_eager(self, options):
+        """Lags or neighbours, which inductor would hold at once, run eagerly."""
+        similarity = LocalSimilarity(window=5, samples=True, **options)
+        pipe = dc.Pipeline(similarity)
+        patch = EDGES.set_backend("pytorch")
+        misses = patch.backend.cache_info().misses
+        assert_same(pipe(patch), pipe(EDGES), EDGES)
+        assert patch.backend.cache_info().misses == misses
 
 
 class TestWhiten:
