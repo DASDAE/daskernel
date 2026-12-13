@@ -73,6 +73,10 @@ test = [
 jax = "daskernel.jax"
 pytorch = "daskernel.pytorch"
 
+# Found the first time a patch is asked for `patch.experimental`.
+[project.entry-points."dascore.patch_namespace"]
+experimental = "daskernel.experimental:ExperimentalNameSpace"
+
 # --- External tool configuration
 
 [tool.ruff]
