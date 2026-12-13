@@ -210,12 +210,13 @@ class TestLocalSlowness:
         found = np.take_along_axis(out[far], at, axis=1)
         np.testing.assert_allclose(found, np.broadcast_to([0.003, -0.003], at.shape))
 
-    @pytest.mark.parametrize("value", [0.0, 3.0])
+    @pytest.mark.parametrize("value", [0.0, 3.0, 0.1, np.float32(0.1)])
     def test_flat(self, value):
-        """Flat data fit every slowness alike, so give the one nearest zero."""
+        """Flat data fit every slowness alike, to roundoff: the one nearest zero."""
         call = _patch(np.full((10, 200), value)).experimental.local_slowness
         np.testing.assert_array_equal(call(SLOWNESS, 0.05).data, 0)
-        np.testing.assert_array_equal(call([-0.003, 0.001, 0.002], 0.05).data, 0.001)
+        found = call([-0.003, 0.001, 0.002], 0.05).data
+        np.testing.assert_allclose(found, 0.001, rtol=1e-6)
 
     @pytest.mark.parametrize(
         ("dtype", "result"),
@@ -312,6 +313,8 @@ class TestCalls:
             lambda x: x.experimental.local_slowness([0.001, 0], 0.05),
             lambda x: x.experimental.local_slowness([0], 0.05, neighbors=0),
             lambda x: x.isel(distance=slice(0, 1)).experimental.local_slowness([0], 1),
+            lambda x: x.experimental.semblance([], 0.05),
+            lambda x: x.experimental.local_slowness([], 3, samples=True),
         ],
     )
     def test_refused(self, call):
@@ -336,3 +339,19 @@ class TestCalls:
         """A quantity of other units, or for a coordinate with none, is refused."""
         with pytest.raises(UnitError):
             call(PATCH)
+
+    @pytest.mark.parametrize(
+        ("call", "copies"),
+        [
+            (lambda x: x.experimental.semblance([0], 13, samples=True), 0.5),
+            (lambda x: x.experimental.local_slowness([0], 13, 1, samples=True), 2.5),
+        ],
+    )
+    def test_integer_memory(self, call, copies):
+        """Integers are made floats a channel at a time, not all at once."""
+        patch = _patch(np.ones((200, 20000), np.int16))
+        tracemalloc.start()
+        call(patch)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < copies * patch.data.size * 8
