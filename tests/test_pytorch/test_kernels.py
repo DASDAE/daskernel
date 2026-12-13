@@ -27,6 +27,7 @@ _TAGS |= {"differentiate", "velocity_to_strain_rate"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
+_TAGS |= {"stft", "istft"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
 _NOISE = pytest.mark.xfail(
@@ -34,6 +35,9 @@ _NOISE = pytest.mark.xfail(
     reason="A boolean's analytic signal vanishes: its phase is MKL's rounding",
 )
 _FAILS = {f"{x}/bool/phase_weighted_stack": _NOISE for x in ("matrix", "sweep")}
+_FAILS["calls/istft_bad_detrended"] = pytest.mark.xfail(
+    raises=TypeError, reason="DASCore prints a patch's tensor with NumPy, in its error"
+)
 
 
 def _holds(dtype) -> bool:
@@ -101,6 +105,11 @@ _CHAINS = {
     .slope_filter(filt=[2e3, 2.2e3, 8e3, 2e4])
     .correlate_shift("time")
     .phase_weighted_stack("distance"),
+    # Windows of two dimensions, one zero padded, and back.
+    "stft": dc.Pipeline()
+    .stft(distance=16, time=64, samples=True, nfft={"time": 100})
+    .istft(),
+    "spectrogram": dc.Pipeline().stft(time=0.2, detrend=True).abs(),
 }
 
 
@@ -312,3 +321,17 @@ class TestWhitenConstant:
         """Torch's FFT gives some empty bins a phase of pi."""
         patch = dc.get_example_patch(shape=(2, 256))
         _assert_pipeline(dc.Pipeline().whiten(), patch.new(data=np.ones(patch.shape)))
+
+
+class TestIstft:
+    """Windows not as cut go back where their starts say, as NumPy's."""
+
+    @pytest.mark.parametrize(
+        "move",
+        [lambda x: x.isel(time=slice(2, -3)), lambda x: x.flip("time")],
+        ids=["thinned", "reversed"],
+    )
+    def test_moved_windows(self, move):
+        """Some windows dropped, or their order reversed."""
+        stack = move(dc.get_example_patch().stft(time=0.2))
+        _assert_pipeline(dc.Pipeline().istft(), stack)

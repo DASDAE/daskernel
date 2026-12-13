@@ -26,6 +26,7 @@ _TAGS |= {"velocity_to_strain_rate", "velocity_to_strain_rate_edgeless"}
 _TAGS |= {"gaussian_filter", "sobel_filter", "savgol_filter", "wiener_filter"}
 _TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
+_TAGS |= {"stft", "istft"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="jax")
 
 
@@ -89,6 +90,11 @@ _CHAINS = {
     .slope_filter(filt=[2e3, 2.2e3, 8e3, 2e4])
     .correlate_shift("time")
     .phase_weighted_stack("distance"),
+    # Windows of two dimensions, one zero padded, and back.
+    "stft": dc.Pipeline()
+    .stft(distance=16, time=64, samples=True, nfft={"time": 100})
+    .istft(),
+    "spectrogram": dc.Pipeline().stft(time=0.2, detrend=True).abs(),
 }
 
 
@@ -299,3 +305,17 @@ class TestWienerNoise:
         noise = np.full((patch.shape[0], 1), 0.1)
         pipe = dc.Pipeline().wiener_filter(time=5, samples=True, noise=noise)
         _assert_pipeline(pipe, patch)
+
+
+class TestIstft:
+    """Windows not as cut go back where their starts say, as NumPy's."""
+
+    @pytest.mark.parametrize(
+        "move",
+        [lambda x: x.isel(time=slice(2, -3)), lambda x: x.flip("time")],
+        ids=["thinned", "reversed"],
+    )
+    def test_moved_windows(self, move):
+        """Some windows dropped, or their order reversed."""
+        stack = move(dc.get_example_patch().stft(time=0.2))
+        _assert_pipeline(dc.Pipeline().istft(), stack)

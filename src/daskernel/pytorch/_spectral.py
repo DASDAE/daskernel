@@ -7,15 +7,20 @@ import operator
 import numpy as np
 import torch
 from dascore.extensions import register_kernel
+from dascore.utils import signal
+from dascore.utils.tiles import get_tile_plan
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
+from torch.nn import functional
 
 from daskernel.pytorch._kernels import (
+    _along,
     _as_float,
     _dft,
     _fft_input,
     _idft,
     _numpy,
     _real,
+    _refuse,
     _tensor,
     _torch,
     _with,
@@ -184,3 +189,142 @@ def _dispersion_phase_shift(
     )
     out = _mapped(velocity, velocities, spectra.numel())
     return (out.movedim(0, -2) / spectra.shape[0]).to(dtype)
+
+
+def _centre_phase(cycles, sizes, steps, dtype, device):
+    """Return the factor which scales spectra and refers their phase to the centre."""
+    ndim = len(sizes)
+    factor = _tensor(np.prod(steps).astype(_numpy(dtype)), device)
+    for axis, per_sample, size in zip(range(-ndim, 0), cycles, sizes):
+        cycle = _tensor(per_sample, device)
+        phase = torch.exp(2j * np.pi * cycle * (size // 2)).to(dtype)
+        factor = factor * _along(phase, axis, ndim)
+    return factor
+
+
+def _tiles(data, axes, size, stride):
+    """
+    Return the tiles `TileApply` cuts, zeros past the data: the windowed axes
+    last, as tile counts, then their samples.
+    """
+    plan = get_tile_plan(tuple(data.shape[x] for x in axes), size, stride)
+    batch = data.ndim - len(axes)
+    data = data.movedim(axes, tuple(range(batch, data.ndim)))
+    pad = zip(plan.margin, plan.extended, plan.shape)
+    widths = [(m, e - n - m) for m, e, n in pad][::-1]
+    data = functional.pad(data, [x for pair in widths for x in pair])
+    for axis, z, st in zip(range(batch, data.ndim), size, stride):
+        data = data.unfold(axis, z, st)
+    return data
+
+
+def _linear_detrend(data, axis: int):
+    """Return data less their least-squares line along an axis, as scipy's."""
+    n = data.shape[axis]
+    dx = np.arange(n) - (n - 1) / 2
+    # One sample: no slope, and scipy leaves zero.
+    weights = dx / max(dx @ dx, 1)
+    real = np.finfo(_numpy(data.dtype)).dtype
+    weights, dx = (
+        _along(_tensor(x.astype(real), data.device), axis, data.ndim)
+        for x in (weights, dx)
+    )
+    slope = (data * weights).sum(axis, keepdim=True)
+    return data - data.mean(axis, keepdim=True) - slope * dx
+
+
+@register_kernel("stft", "pytorch")
+def _stft(
+    processor,
+    data,
+    *,
+    axes=None,
+    cycles=None,
+    nffts=None,
+    real=None,
+    size=None,
+    steps=None,
+    stride=None,
+):
+    """Return each window's spectrum, its phase referred to its centre."""
+    dtype = _numpy(data.dtype)
+    # scipy's detrend makes double of all but single and double.
+    if processor.detrend and dtype.char not in "fdFD":
+        dtype = np.dtype(np.float64)
+    out = np.result_type(dtype, np.complex64)
+    data = data.to(_torch(np.finfo(out).dtype if real else out))
+    tiles = _tiles(data, axes, size, stride)
+    tail = tuple(range(-len(axes), 0))
+    if processor.detrend:
+        _refuse(~data.isfinite(), "array must not contain infs or NaNs")
+        for axis in tail:
+            tiles = _linear_detrend(tiles, axis)
+    window = signal.get_window_nd(processor.taper_window, size)
+    tiles = tiles * _tensor(window.astype(np.finfo(out).dtype), data.device)
+    transform = torch.fft.rfftn if real else torch.fft.fftn
+    spectra = transform(tiles, s=nffts, dim=tail)
+    if centred := (tail[:-1] if real else tail):
+        spectra = torch.fft.fftshift(spectra, dim=centred)
+    spectra = spectra * _centre_phase(cycles, size, steps, spectra.dtype, data.device)
+    # The frequencies where the windowed axes were, the tile counts last.
+    ndim = data.ndim
+    found = tuple(range(ndim - len(axes), ndim + len(axes)))
+    return spectra.movedim(found, (*range(ndim, ndim + len(axes)), *axes))
+
+
+def _reassemble(stack, offset_axes, shape, size, starts, tile_axes, weights):
+    """Return DASCore's `reassemble`: tiles under the weights, added at their starts."""
+    ndim, device = len(tile_axes), stack.device
+    stack = stack.movedim((*tile_axes, *offset_axes), tuple(range(2 * ndim)))
+    batch = stack.shape[2 * ndim :]
+    real = _torch(np.finfo(_numpy(stack.dtype)).dtype)
+    weights = _tensor(weights, device).to(real)
+    stack = stack * weights.reshape(*size, *(1,) * len(batch))
+    # Each sample's flat index in the output; those outside it, to a spare.
+    count = int(np.prod(shape))
+    index, inside = 0, True
+    for axis, (start, z, n) in enumerate(zip(starts, size, shape)):
+        place = _tensor(start, device)[:, None] + torch.arange(z, device=device)
+        form = [1] * 2 * ndim
+        form[axis], form[ndim + axis] = -1, z
+        index = index * n + place.reshape(form)
+        inside = inside & ((place >= 0) & (place < n)).reshape(form)
+    index = torch.where(inside, index, count).expand(stack.shape[: 2 * ndim])
+    out = stack.new_zeros((count + 1, *batch))
+    out = out.index_add(0, index.reshape(-1), stack.reshape(-1, *batch))
+    return out[:count].reshape(*shape, *batch).movedim(tuple(range(ndim)), tile_axes)
+
+
+@register_kernel("istft", "pytorch")
+def _istft(
+    processor,
+    data,
+    *,
+    centres=None,
+    cycles=None,
+    nffts=None,
+    offset_axes=None,
+    real=None,
+    shape=None,
+    size=None,
+    sizes=None,
+    starts=None,
+    steps=None,
+    strides=None,
+    swap=None,
+    tile_axes=None,
+    weights=None,
+):
+    """Return each window's inverse, blended back under the dual taper."""
+    tail = tuple(range(-len(centres), 0))
+    spectra = data.movedim(centres, tail).movedim((*swap, *tail), (*tail, *swap))
+    phase = _centre_phase(cycles, sizes, steps, spectra.dtype, data.device)
+    spectra = spectra / phase
+    if centred := (tail[:-1] if real else tail):
+        spectra = torch.fft.ifftshift(spectra, dim=centred)
+    inverse = torch.fft.irfftn if real else torch.fft.ifftn
+    stack = inverse(spectra, s=nffts, dim=tail)
+    # Zero padded past the window, which is its first samples.
+    stack = stack[(..., *(slice(0, x) for x in sizes))]
+    tiles = (offset_axes, shape, size, starts, tile_axes, weights)
+    return _reassemble(stack, *tiles)
