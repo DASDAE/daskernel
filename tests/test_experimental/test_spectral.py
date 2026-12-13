@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import ParameterError, PatchAttributeError, UnitError
 
+from daskernel.experimental import FkRescale
 from tests.test_experimental.calls import CALLS, PATCH
 
 # Sampling in m and s; each wave below fits whole periods in both.
@@ -94,6 +95,12 @@ class TestFkRescale:
         patch = _patch(np.zeros((NX, NT)), data_units="strain")
         out = patch.set_units(distance=None).experimental.fk_rescale()
         assert out.attrs.data_units is None
+
+    def test_plan_is_small(self):
+        """Planning holds one row per axis, not the distance x frequency gain."""
+        patch = _patch(np.zeros((NX, NT)))
+        _, plan = FkRescale().get_metadata(patch)
+        assert all(np.size(value) <= max(NX, NT) for value in plan.values())
 
     @pytest.mark.parametrize("data_type", ["velocity", ""])
     def test_data_type(self, data_type):

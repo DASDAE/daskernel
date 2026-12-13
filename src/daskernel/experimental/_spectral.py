@@ -35,7 +35,7 @@ def _frequencies(meta, dim: str, real: bool = False):
 
 
 class _SpectralGain(dc.PatchProcessor):
-    """Multiply the real FFT over `axes`, the last real, by `gain`."""
+    """Multiply the real FFT over `axes`, the last real, by `_gain` of the plan."""
 
     name = None
 
@@ -43,16 +43,20 @@ class _SpectralGain(dc.PatchProcessor):
         """Keep floats and complex; make the rest float64."""
         return dtype if dtype.kind in "fc" else np.dtype(np.float64)
 
-    def numpy_kernel(self, data, *, axes, gain):
+    @staticmethod
+    def _gain(xp, *, gain):
+        """Return the gain, given the array namespace and the plan."""
+        return gain
+
+    def numpy_kernel(self, data, *, axes, **plan):
         """Return the data with their spectrum multiplied by the gain."""
         if data.dtype.kind == "c":
             real, imag = (
-                self.numpy_kernel(x, axes=axes, gain=gain)
-                for x in (data.real, data.imag)
+                self.numpy_kernel(x, axes=axes, **plan) for x in (data.real, data.imag)
             )
             return real + 1j * imag
         spectrum = np.fft.rfftn(data, axes=axes)
-        spectrum *= gain.astype(spectrum.real.dtype, copy=False)
+        spectrum *= self._gain(np, **plan).astype(spectrum.real.dtype, copy=False)
         out = np.fft.irfftn(spectrum, s=[data.shape[x] for x in axes], axes=axes)
         return out.astype(self.get_dtype(data.dtype), copy=False)
 
@@ -100,15 +104,18 @@ class FkRescale(_SpectralGain):
         f, time = _frequencies(meta, "time", real=True)
         units = None if distance is None or time is None else distance / time
         top = _positive(self.max_velocity, units, "max_velocity")
-        # f / k, which is -c, and 0 at k = 0.
-        velocity = f / np.where(k == 0, np.inf, k)
-        taper = np.clip(2 * np.abs(velocity) / top - 1, 0, 1)
-        gain = velocity * (0.5 + 0.5 * np.cos(np.pi * taper))
         data_units = dc.get_quantity(meta.attrs.data_units)
         data_units = None if data_units is None or units is None else data_units * units
         attrs = meta.attrs.update(data_type=data_type, data_units=data_units)
         axes = (meta.get_axis("distance"), meta.get_axis("time"))
-        return meta.new(attrs=attrs), {"axes": axes, "gain": gain}
+        return meta.new(attrs=attrs), {"axes": axes, "k": k, "f": f, "top": top}
+
+    @staticmethod
+    def _gain(xp, *, k, f, top):
+        """Return f / k, which is -c, tapered to zero at `top`; 0 at k = 0."""
+        velocity = f / xp.where(k == 0, xp.inf, k)
+        taper = xp.clip(2 * xp.abs(velocity) / top - 1, 0, 1)
+        return velocity * (0.5 + 0.5 * xp.cos(xp.pi * taper))
 
 
 class GaugeResponse(_SpectralGain):
