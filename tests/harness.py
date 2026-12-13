@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import ParameterError
 
+from daskernel.experimental import TemplateMatch
 from tests.test_experimental.calls import CALLS, EDGE_CALLS, EDGES, PATCH
 
 # The backends of daskernel's namespaces.
@@ -345,3 +346,24 @@ def check_plan_keys(backend: str, tags: set[str]) -> None:
         assert {x.name for x in keywords} == plans[tag]
         assert all(x.kind is x.KEYWORD_ONLY for x in keywords)
         assert all(x.default is None for x in keywords)
+
+
+def check_templates(backend: str, compiled: bool) -> None:
+    """
+    Assert a template of the first's shape, on other channels, runs what the
+    first compiled, if compiled, and one of another shape compiles again;
+    each gives NumPy's scores, not the first's.
+    """
+    patch = dc.get_example_patch()
+    on_backend = patch.set_backend(backend)
+    counts = []
+    # Two of one shape, then a longer one.
+    for start, time, size in [(0, 100, 50), (150, 400, 50), (0, 100, 60)]:
+        cut = {"distance": slice(start, start + 100), "time": slice(time, time + size)}
+        pipe = dc.Pipeline(TemplateMatch(template=on_backend.isel(**cut)))
+        expected = patch.experimental.template_match(patch.isel(**cut))
+        assert_same(pipe(on_backend), expected, patch)
+        counts.append(np.array(on_backend.backend.cache_info()[:2]))
+    hits, misses = np.diff(counts, axis=0).T
+    assert hits.tolist() == [compiled, 0]
+    assert misses.tolist() == [0, compiled]

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import functools
+from typing import Any, ClassVar
 
 import dascore as dc
 import numpy as np
@@ -33,7 +34,7 @@ def _channels(coord, template) -> np.ndarray:
     return index
 
 
-def _windows(values, size: int):
+def _windows(xp, values, size: int):
     """
     Return the sums of each `size` samples along the last axis, and of the
     two blocks of `size` they lie in: cumulative sums restart every block,
@@ -41,14 +42,18 @@ def _windows(values, size: int):
     """
     rows, length = values.shape
     blocks = (length - size) // size + 2
-    padded = np.pad(values, [(0, 0), (0, blocks * size - length)])
-    sums = np.cumsum(padded.reshape(rows, blocks, size), axis=-1)
-    total = sums[..., -1:]
-    before = np.concatenate([np.zeros_like(total), sums[..., :-1]], axis=-1)
+    # The zeros which fill the last block, never more than the data.
+    zeros = xp.zeros_like(values[:, : blocks * size - length])
+    padded = xp.concatenate([values, zeros], axis=-1).reshape(rows, blocks, size)
+    # A zero ahead of each block: one joined to the sums after, inductor
+    # misreads at the last lag.
+    padded = xp.concatenate([xp.zeros_like(padded[..., :1]), padded], axis=-1)
+    sums = xp.cumsum(padded, axis=-1)
+    before, total = sums[..., :-1], sums[..., -1:]
     windows = total[:, :-1] - before[:, :-1] + before[:, 1:]
-    pairs = np.broadcast_to(total[:, :-1] + total[:, 1:], windows.shape)
-    lags = length - size + 1
-    return windows.reshape(rows, -1)[:, :lags], pairs.reshape(rows, -1)[:, :lags]
+    pairs = xp.broadcast_to(total[:, :-1] + total[:, 1:], windows.shape)
+    shape, lags = (rows, (blocks - 1) * size), length - size + 1
+    return windows.reshape(shape)[:, :lags], pairs.reshape(shape)[:, :lags]
 
 
 def _energy(xp, sums, squares, scale, size: int):
@@ -60,6 +65,28 @@ def _energy(xp, sums, squares, scale, size: int):
 def _ratio(xp, top, bottom):
     """Return top / bottom, 0 where bottom is 0."""
     return xp.where(bottom == 0, 0, top / xp.where(bottom == 0, 1, bottom))
+
+
+def _scores(xp, fft, median, values, template, energy):
+    """
+    Return a block of channels' coefficients from their float64 values;
+    `fft` and `median`, along the last axis, are `xp`'s.
+    """
+    size, length = template.shape[-1], values.shape[-1]
+    lags, n = length - size + 1, sft.next_fast_len(length, real=True)
+    # 0 for NaN, less the median, as for the template.
+    finite = xp.isfinite(values)
+    values = xp.where(finite, values, 0)
+    values = values - median(values)
+    shape = fft.rfft(template, n).conj()
+    top = fft.irfft(fft.rfft(values, n) * shape, n)[:, :lags]
+    (sums, _), (squares, scale), (bad, _) = (
+        _windows(xp, x, size) for x in (values, values * values, ~finite)
+    )
+    windows = _energy(xp, sums, squares, scale, size)
+    scores = _ratio(xp, top, xp.sqrt(energy) * xp.sqrt(windows))
+    # NaN where the window holds NaN or infinity, as rolling ops give.
+    return xp.where(bad > 0, xp.nan, scores)
 
 
 class TemplateMatch(dc.PatchProcessor):
@@ -91,6 +118,8 @@ class TemplateMatch(dc.PatchProcessor):
     """
 
     __version__ = "0.1"
+    # Read only from the plan, so a compiled run takes another of its shape.
+    runtime_fields: ClassVar[tuple[str, ...]] = ("template",)
     template: Any
     stack: bool = True
     required_dims = ("distance", "time")
@@ -113,7 +142,9 @@ class TemplateMatch(dc.PatchProcessor):
         if meta.ndim != 2 or set(template.dims) != set(meta.dims):
             msg = "template_match needs data and template of dims (distance, time)."
             raise ParameterError(msg)
-        if any(np.dtype(x.dtype).kind == "c" for x in (meta, template)):
+        # By name, so torch's dtypes too.
+        kinds = {np.dtype(str(x.dtype).rsplit(".")[-1]).kind for x in (meta, template)}
+        if "c" in kinds:
             raise ParameterError("template_match needs real data and template.")
         time = meta.get_coord("time", require_evenly_sampled=True)
         size = len(template.get_coord("time"))
@@ -148,26 +179,14 @@ class TemplateMatch(dc.PatchProcessor):
         """Return each channel's coefficients, or their mean."""
         dtype = self.get_dtype(data.dtype)
         data = np.moveaxis(data, axis, -1)
-        size, length = template.shape[-1], data.shape[-1]
-        lags, fft = length - size + 1, sft.next_fast_len(length, real=True)
+        lags = data.shape[-1] - template.shape[-1] + 1
         out = np.zeros((1 if stack else len(index), lags))
-        step = max(1, _BLOCK // length)
+        step = max(1, _BLOCK // data.shape[-1])
+        median = functools.partial(np.median, axis=-1, keepdims=True)
         for start in range(0, len(index), step):
             rows = slice(start, start + step)
-            # In float64, 0 for NaN, less the median, as for the template.
             values = data[index[rows]].astype(np.float64)
-            finite = np.isfinite(values)
-            values = np.where(finite, values, 0)
-            values -= np.median(values, axis=-1, keepdims=True)
-            shape = sft.rfft(template[rows], fft).conj()
-            top = sft.irfft(sft.rfft(values, fft) * shape, fft)[:, :lags]
-            (sums, _), (squares, scale), (bad, _) = (
-                _windows(x, size) for x in (values, values * values, ~finite)
-            )
-            windows = _energy(np, sums, squares, scale, size)
-            scores = _ratio(np, top, np.sqrt(energy[rows]) * np.sqrt(windows))
-            # NaN where the window holds NaN or infinity, as rolling ops give.
-            scores = np.where(bad > 0, np.nan, scores)
+            scores = _scores(np, sft, median, values, template[rows], energy[rows])
             if stack:
                 out += scores.sum(axis=0) / len(index)
             else:

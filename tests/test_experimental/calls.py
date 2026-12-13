@@ -16,6 +16,11 @@ _DATA = np.array(PATCH.data[:8, :300])
 _DATA[2] = _DATA[:, 100:150] = 0
 _DATA[5, 200], _DATA[6, 250] = np.nan, np.inf
 EDGES = PATCH.isel(distance=slice(0, 8), time=slice(0, 300)).new(data=_DATA)
+# Noise then a step: NumPy's median, between them, sinks the noise below the
+# rounding floor, where a lower median would not.
+_STEP = np.random.default_rng(0).standard_normal((2, 200)) * 1e-4
+_STEP[:, 100:] += 1e6
+STEP = EDGES.isel(distance=slice(0, 2), time=slice(0, 200)).new(data=_STEP)
 
 CALLS = {
     "fk_rescale": lambda x: x.experimental.fk_rescale(),
@@ -86,7 +91,8 @@ CALLS = {
     ),
 }
 
-# Calls of the coherence operations on `EDGES`, past its end channels.
+# Calls of the coherence operations on `EDGES`, past its end channels, and
+# of template matching.
 EDGE_CALLS = {
     "local_similarity": lambda x: x.experimental.local_similarity(
         5, neighbors=9, max_lag=2, samples=True
@@ -121,4 +127,14 @@ EDGE_CALLS = {
     "local_slowness/empty_dim": lambda x: x.append_dims(
         shot=0
     ).experimental.local_slowness([0.005], 3, samples=True),
+    "template_match": lambda x: x.experimental.template_match(
+        x.select(time=(0, 50), samples=True)
+    ),
+    # Each channel, in another order than the data's.
+    "template_match/unstacked": lambda x: x.experimental.template_match(
+        x.select(time=(0, 50), samples=True).flip("distance"), stack=False
+    ),
+    "template_match/no_channels": lambda x: x.experimental.template_match(
+        x.isel(distance=slice(0, 0), time=slice(0, 50))
+    ),
 }

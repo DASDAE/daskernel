@@ -11,7 +11,7 @@ from dascore.backends import ArrayAPIBackend
 from dascore.exceptions import ParameterError
 
 from daskernel._compile import CacheInfo, ChainCompiler
-from daskernel.jax import _coherence, _filters, _kernels, _signal, _spectral
+from daskernel.jax import _coherence, _filters, _kernels, _signal, _spectral, _template
 
 
 def _compile(chain, data, arrays):
@@ -25,7 +25,9 @@ def _signature(data) -> Hashable:
 
 
 # The modules of daskernel's kernels.
-_MODULES = {x.__name__ for x in (_coherence, _filters, _kernels, _signal, _spectral)}
+_MODULES = {
+    x.__name__ for x in (_coherence, _filters, _kernels, _signal, _spectral, _template)
+}
 
 
 def _compiles(step) -> bool:

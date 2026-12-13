@@ -14,6 +14,7 @@ from daskernel.experimental._coherence import (
     Semblance,
     _add_shifted,
 )
+from daskernel.experimental._template import TemplateMatch
 from daskernel.pytorch._kernels import _numpy, _tensor, _torch
 from daskernel.pytorch._spectral import _CHUNK, _mapped
 
@@ -42,7 +43,7 @@ def _work(processor, data, axes):
 
 def _unrolled(step) -> bool:
     """Whether a step's loops unroll, traced, into sums inductor holds at once."""
-    if isinstance(step.processor, LocalSlowness):
+    if isinstance(step.processor, (LocalSlowness, TemplateMatch)):
         return True
     if not isinstance(step.processor, LocalSimilarity):
         return False
