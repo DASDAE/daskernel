@@ -12,7 +12,12 @@ import pytest
 import torch
 from torch._inductor.utils import run_and_get_code
 
-from daskernel.experimental import LocalSimilarity, LocalSlowness, Semblance
+from daskernel.experimental import (
+    LocalSimilarity,
+    LocalSlowness,
+    Semblance,
+    TemplateMatch,
+)
 from daskernel.pytorch import _coherence
 from tests.harness import (
     NEEDS_SOURCE,
@@ -20,10 +25,11 @@ from tests.harness import (
     assert_same,
     check_plan_keys,
     check_run,
+    check_templates,
     harvest,
     runs,
 )
-from tests.test_experimental.calls import EDGES
+from tests.test_experimental.calls import EDGES, STEP
 
 # The operations daskernel.pytorch has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper", "dft", "idft"}
@@ -36,7 +42,7 @@ _TAGS |= {"whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
 _TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
-_TAGS |= {"local_slowness"}
+_TAGS |= {"local_slowness", "template_match"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="pytorch")
 # DASCore's calls which fail on pytorch, and why.
 _NOISE = pytest.mark.xfail(
@@ -51,10 +57,10 @@ _FAILS["calls/istft_bad_detrended"] = pytest.mark.xfail(
 
 def _compiles(processor, patch) -> bool:
     """
-    Whether pytorch compiles: local slowness never, local similarity only of
-    one neighbour, unlagged.
+    Whether pytorch compiles: local slowness and template matching never,
+    local similarity only of one neighbour, unlagged.
     """
-    if isinstance(processor, LocalSlowness):
+    if isinstance(processor, LocalSlowness | TemplateMatch):
         return False
     if not isinstance(processor, LocalSimilarity):
         return True
@@ -428,3 +434,16 @@ class TestIstft:
         """Some windows dropped, or their order reversed."""
         stack = move(dc.get_example_patch().stft(time=0.2))
         _assert_pipeline(dc.Pipeline().istft(), stack)
+
+
+class TestTemplateMatch:
+    """Template matching, never compiled, of each template's values."""
+
+    def test_templates(self):
+        """Templates of one shape and another each give their own scores."""
+        check_templates("pytorch", compiled=False)
+
+    def test_median(self):
+        """An even count's median is the mean of the middle two, as NumPy's."""
+        call = TemplateMatch(template=STEP.isel(time=slice(0, 20)), stack=False)
+        assert_same(call(STEP.set_backend("pytorch")), call(STEP), STEP)

@@ -9,16 +9,17 @@ import jax
 import numpy as np
 import pytest
 
-from daskernel.experimental import LocalSimilarity, LocalSlowness
+from daskernel.experimental import LocalSimilarity, LocalSlowness, TemplateMatch
 from tests.harness import (
     NEEDS_SOURCE,
     assert_pipeline,
     check_plan_keys,
     check_run,
+    check_templates,
     harvest,
     runs,
 )
-from tests.test_experimental.calls import EDGES
+from tests.test_experimental.calls import EDGES, STEP
 
 # The operations daskernel.jax has kernels for.
 _TAGS = {"abs", "real", "imag", "angle", "conj", "detrend", "taper"}
@@ -31,7 +32,7 @@ _TAGS |= {"notch_filter", "whiten", "correlate_shift", "slope_filter"}
 _TAGS |= {"phase_weighted_stack", "tau_p", "dispersion_phase_shift"}
 _TAGS |= {"stft", "istft"}
 _TAGS |= {"fk_rescale", "gauge_response", "local_similarity", "semblance"}
-_TAGS |= {"local_slowness"}
+_TAGS |= {"local_slowness", "template_match"}
 _assert_pipeline = functools.partial(assert_pipeline, backend="jax")
 
 
@@ -378,3 +379,24 @@ class TestLocalSlowness:
         flat = EDGES.new(data=np.full(EDGES.shape, 0.1, dtype))
         call = LocalSlowness(slowness=[-0.003, 0.001, 0.002], window=5, samples=True)
         _assert_pipeline(dc.Pipeline(call), flat)
+
+
+class TestTemplateMatch:
+    """Template matching compiled once per template shape, in bounded memory."""
+
+    def test_templates(self):
+        """Another template of the shape runs the compiled chain, with its values."""
+        check_templates("jax", compiled=True)
+
+    def test_median(self):
+        """An even count's median is the mean of the middle two, as NumPy's."""
+        call = TemplateMatch(template=STEP.isel(time=slice(0, 20)), stack=False)
+        _assert_pipeline(dc.Pipeline(call), STEP)
+
+    def test_memory(self):
+        """A template on every channel needs no more than one on a block's 32."""
+        patch = dc.get_example_patch()
+        size = functools.partial(_temporaries, TemplateMatch, patch)
+        cut = functools.partial(patch.isel, time=slice(100, 150))
+        block = size(template=cut(distance=slice(0, 32)))
+        assert size(template=cut(), stack=False) <= 1.2 * block

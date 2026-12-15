@@ -12,7 +12,14 @@ from dascore.exceptions import ParameterError
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from daskernel._compile import CacheInfo, ChainCompiler
-from daskernel.pytorch import _coherence, _filters, _kernels, _signal, _spectral
+from daskernel.pytorch import (
+    _coherence,
+    _filters,
+    _kernels,
+    _signal,
+    _spectral,
+    _template,
+)
 
 # Dtypes torch holds but has few operations for.
 _REFUSED = {torch.uint16, torch.uint32, torch.uint64}
@@ -45,7 +52,9 @@ def _signature(data) -> Hashable:
 
 
 # The modules of daskernel's kernels.
-_MODULES = {x.__name__ for x in (_coherence, _filters, _kernels, _signal, _spectral)}
+_MODULES = {
+    x.__name__ for x in (_coherence, _filters, _kernels, _signal, _spectral, _template)
+}
 
 
 def _compiles(step) -> bool:
