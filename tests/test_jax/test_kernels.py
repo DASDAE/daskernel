@@ -272,14 +272,19 @@ class TestDispersion:
         _assert_pipeline(pipe, patch)
 
 
+_SHUFFLED = [5, 0, 12, 3, 7, 1, 9, 2, 11, 4, 8, 6, 10]
+
+
 class TestTauP:
     """Samples landing on whole indices interpolate as NumPy's, compiled too."""
 
-    def test_ramp(self):
-        """A ramp read two thirds of a sample later per channel: exact sums."""
-        data = np.tile(np.arange(32.0), (13, 1))
+    @pytest.mark.parametrize("order", [slice(None), slice(None, None, -1), _SHUFFLED])
+    def test_ramp(self, order):
+        """A ramp read two thirds of a sample later per channel, in any order."""
+        data = np.arange(32.0) + np.arange(13)[:, None]
         coords = {"distance": np.arange(13) * 10.0, "time": np.arange(32) * 0.01}
         patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+        patch = patch.isel(distance=order)
         _assert_pipeline(dc.Pipeline().tau_p(np.array([1500.0])), patch)
 
 

@@ -120,15 +120,17 @@ def _tau_p(
     data = data if axes is None else jnp.transpose(data, axes)
     # Complex data lose their imaginary part, as in DASCore's loops.
     data = jnp.real(data).astype(np.float64)
+    if uniform and distance < 0:  # counted from the nearest channel
+        data, distance = data[::-1], -distance
     channels = jnp.arange(data.shape[0])
-    offset = None if uniform else distance - distance[0]
+    offset = None if uniform else distance - distance.min()
 
     def slowness(p):
         """Return the sums at a slowness and at its negative, reversed."""
         if uniform:
             ahead = behind = p * distance * channels
         else:
-            ahead, behind = p * offset, p * (offset[-1] - offset[::-1])
+            ahead, behind = p * offset, p * (offset.max() - offset)[::-1]
         return _slant_sum(data, ahead, dt), _slant_sum(data[::-1], behind, dt)
 
     ahead, behind = lax.map(slowness, jnp.asarray(p_vals))

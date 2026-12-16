@@ -136,13 +136,15 @@ def _tau_p(
     data = data if axes is None else data.permute(axes)
     # Complex data lose their imaginary part, as in DASCore's loops.
     data = _real(processor, data).to(torch.float64)
+    if uniform and distance < 0:  # counted from the nearest channel
+        data, distance = data.flip(0), -distance
     # Each slowness reads the gather, then it reversed.
     gathers = torch.stack([data, data.flip(0)])[None]
     channels = torch.arange(data.shape[0], dtype=torch.float64, device=data.device)
     if not uniform:
         offset = _tensor(distance, data.device)
-        offset = offset - offset[0]
-        offsets = torch.stack([offset, offset[-1] - offset.flip(0)])
+        offset = offset - offset.min()
+        offsets = torch.stack([offset, (offset.max() - offset).flip(0)])
 
     def slowness(p):
         """Return the sums ahead and behind at each slowness."""
